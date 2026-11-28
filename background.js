@@ -121,9 +121,30 @@ async function fetchTweetMetadata(tweetId) {
 }
 
 function videoMediaDetails(node) {
-  return Array.isArray(node?.mediaDetails)
-    ? node.mediaDetails.filter((entry) => VIDEO_TYPES.has(entry?.type))
-    : [];
+  const entries =
+    Array.isArray(node?.mediaDetails) && node.mediaDetails.length
+      ? node.mediaDetails
+      : Array.isArray(node?.media_details)
+        ? node.media_details
+        : [];
+  const videos = entries.filter((entry) => VIDEO_TYPES.has(entry?.type));
+  if (videos.length) return videos;
+
+  if (Array.isArray(node?.video?.variants) && node.video.variants.length) {
+    return [
+      {
+        type: 'video',
+        video_info: {
+          variants: node.video.variants.map((variant) => ({
+            content_type: variant?.content_type ?? variant?.type,
+            url: variant?.url ?? variant?.src,
+            bitrate: variant?.bitrate,
+          })),
+        },
+      },
+    ];
+  }
+  return [];
 }
 
 function bestMp4Variant(media) {

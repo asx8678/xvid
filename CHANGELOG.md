@@ -1,5 +1,32 @@
 # Changelog
 
+## 4.0.6
+
+- **Newer X frontend, subdomains, and lightboxes.** Content script now also
+  matches `mobile.x.com` and `pro.x.com`, handles `<article>` posts, lazy
+  `videoPlayer`/`videoComponent` mounts, lightbox/immersive media modals
+  (scoped so reply composers and sidebar tweets aren't affected), `loadedmetadata`
+  events, and a one-time pass at `document_idle`.
+- **More resilient post-ID and action-bar detection.** `getTweetId` tries
+  `in_reply_to=` and `/analytics` links before general status links, with a URL
+  fallback restricted to lightboxes and standalone single-post pages.
+  `findActionBar` recognizes engagement-button markers (`reply`/`retweet`/`like`)
+  and has a marker-based fallback if `role="group"` is absent.
+- **No duplicate buttons on bar switches & auto-restore after bar redraws.**
+  Tracking each post's last button moves it when `findActionBar` switches from
+  a fallback group to the real row, restores it on the next pointer/focus event
+  after a bar redraw, and clears stale buttons if a post element is recycled
+  without video.
+- **Syndication payload fallbacks.** `background.js` also reads `media_details`
+  and non-empty `video.variants` entries when `mediaDetails` is absent.
+- **Layout & manifest.** Added `align-self: center` and `flex-shrink: 0` to
+  `.xvd` for narrow bars, and raised `minimum_chrome_version` 105 → 111 to match
+  `"world": "ISOLATED"`.
+- **Proofs.** `proofs/placement.mts` now proves bar-redraw restoration and
+  single-button preservation across fallback-to-real bar switches, holds the
+  shipped `content.js` to both rules via `compare()`, and checks modal,
+  recycling, URL-fallback, `loadedmetadata`, and last-resort-bar regressions.
+
 ## 4.0.5
 
 - **Button placement is proven in the repo.** `npm run prove` runs

@@ -30,6 +30,7 @@ type Variant = {
   noDedupe?: boolean; // onActivity without its `post === lastPost` check
   playMovesLast?: boolean; // a play event updates lastPost too
   noOuterPosts?: boolean; // only the post itself gets a button, not the post quoting it
+  noReconnectCheck?: boolean; // onActivity skips needsRetry when staying in the same post
   barCanSwitch?: boolean; // X shows a fallback group first and the real row later
 };
 
@@ -47,19 +48,27 @@ function placement(name: string, v: Variant = {}) {
         oR: 0,
         qF: 0,
         qR: 0,
+        oHad: bool.from(false),
+        qHad: bool.from(false),
         scans: 0,
         prev: 0,
         entries: 0,
         plays: 0,
+        lost: 0,
       })
       // A play comes from a mounted video.
       .assume(({ ev, t, oVid, qVid }) =>
         t.atMost(4).and(ev.is('play').implies(t.eq(1).implies(oVid).and(t.eq(2).implies(qVid))))
       )
-      .flags(({ ev, t, last, oVid, qVid, oBar, qBar, oF, oR, qF, qR }) => {
+      .flags(({ ev, t, last, oVid, qVid, oBar, qBar, oF, oR, qF, qR, oHad, qHad }) => {
         const isNP = ev.is('pointer').or(ev.is('focus'));
         const isPlay = ev.is('play');
-        const moved = v.noDedupe ? isNP : isNP.and(t.eq(last).not());
+        const oDetached = oHad.and(oF.plus(oR).eq(0));
+        const qDetached = qHad.and(qF.plus(qR).eq(0));
+        const retry = v.noReconnectCheck
+          ? t.lt(0)
+          : t.eq(1).and(oDetached).or(t.eq(2).and(qDetached));
+        const moved = v.noDedupe ? isNP : isNP.and(t.eq(last).not().or(retry));
         const scanning = moved.or(isPlay).and(t.atLeast(1));
         const scanO = scanning.and(v.noOuterPosts ? t.eq(1) : t.eq(1).or(t.eq(2)));
         const scanQ = scanning.and(t.eq(2));
@@ -70,11 +79,17 @@ function placement(name: string, v: Variant = {}) {
         return {
           isNP,
           isPlay,
+          oDetached,
+          qDetached,
           scanning,
+          addO,
+          addQ,
           addOF: addO.and(oBar.eq(FALLBACK)),
           addOR: addO.and(oBar.eq(REAL)),
           addQF: addQ.and(qBar.eq(FALLBACK)),
           addQR: addQ.and(qBar.eq(REAL)),
+          oLost: ev.is('rerenderO').and(oF.plus(oR).gt(0)),
+          qLost: ev.is('rerenderQ').and(qF.plus(qR).gt(0)),
         };
       })
       .step((s) => {
@@ -83,22 +98,38 @@ function placement(name: string, v: Variant = {}) {
           v.barCanSwitch
             ? when(ev.is(event), when(real, REAL, max(b, FALLBACK)), b)
             : when(ev.is(event).and(b.eq(NO_BAR)), when(real, REAL, FALLBACK), b);
-        const count = (n: typeof s.oF, add: typeof isNP, redraw: string) =>
-          when(ev.is(redraw), 0, n.plus(when(add, 1, 0)));
+        const fallbackCount = (
+          n: typeof s.oF,
+          addF: typeof isNP,
+          addR: typeof isNP,
+          redraw: string
+        ) =>
+          when(
+            ev.is(redraw),
+            0,
+            v.barCanSwitch && !v.noDupCheck
+              ? when(addR, 0, n.plus(when(addF, 1, 0)))
+              : n.plus(when(addF, 1, 0))
+          );
+        const realCount = (n: typeof s.oR, addR: typeof isNP, redraw: string) =>
+          when(ev.is(redraw), 0, n.plus(when(addR, 1, 0)));
         return {
           last: when(v.playMovesLast ? isNP.or(isPlay) : isNP, t, s.last),
           oVid: s.oVid.or(ev.is('mountO')),
           qVid: s.qVid.or(ev.is('mountQ')),
           oBar: bar(s.oBar, 'barO'),
           qBar: bar(s.qBar, 'barQ'),
-          oF: count(s.oF, s.addOF, 'rerenderO'),
-          oR: count(s.oR, s.addOR, 'rerenderO'),
-          qF: count(s.qF, s.addQF, 'rerenderQ'),
-          qR: count(s.qR, s.addQR, 'rerenderQ'),
+          oF: fallbackCount(s.oF, s.addOF, s.addOR, 'rerenderO'),
+          oR: realCount(s.oR, s.addOR, 'rerenderO'),
+          qF: fallbackCount(s.qF, s.addQF, s.addQR, 'rerenderQ'),
+          qR: realCount(s.qR, s.addQR, 'rerenderQ'),
+          oHad: s.oHad.or(s.addO),
+          qHad: s.qHad.or(s.addQ),
           scans: s.scans.plus(when(scanning, 1, 0)),
           prev: when(isNP, t, s.prev),
           entries: s.entries.plus(when(isNP.and(t.eq(s.prev).not(), t.atLeast(1)), 1, 0)),
           plays: s.plays.plus(when(isPlay.and(t.atLeast(1)), 1, 0)),
+          lost: s.lost.plus(when(s.oLost.or(s.qLost), 1, 0)),
         };
       })
   );
@@ -106,8 +137,9 @@ function placement(name: string, v: Variant = {}) {
 
 const NAMES = {
   onePerPost: 'a post shows at most one download button',
-  work: 'checks never exceed posts entered plus videos played',
+  work: 'checks never exceed posts entered plus videos played plus dropped buttons',
   entry: 'entering a post or playing its video leaves a button on it and on the post quoting it',
+  restore: 'a pointer or focus event restores a button dropped by a bar redraw',
   gap: 'any pointer or focus move in a video post leaves it a button',
 };
 
@@ -136,6 +168,29 @@ function lawsOf(r: ReturnType<typeof placement>) {
             qBar.eq(NO_BAR).implies(qF.eq(0))
           )
     ),
+    countNeedsHad: r.law(
+      'any attached button marks the post as seen',
+      ({ oF, oR, qF, qR, oHad, qHad }) =>
+        oF.plus(oR).gt(0).implies(oHad).and(qF.plus(qR).gt(0).implies(qHad))
+    ),
+    hadNeedsVidBar: r.law(
+      'a seen post has a video and an action bar',
+      ({ oHad, qHad, oVid, qVid, oBar, qBar }) =>
+        oHad
+          .implies(oVid.or(qVid).and(oBar.atLeast(FALLBACK)))
+          .and(qHad.implies(qVid.and(qBar.atLeast(FALLBACK))))
+    ),
+    workBound: r.law(
+      'scans plus pending retries never exceed entries, plays, and lost buttons',
+      ({ scans, entries, plays, lost, oHad, qHad, oF, oR, qF, qR }) => {
+        const oDet = oHad.and(oF.plus(oR).eq(0));
+        const qDet = qHad.and(qF.plus(qR).eq(0));
+        return scans
+          .plus(when(oDet, 1, 0))
+          .plus(when(qDet, 1, 0))
+          .atMost(entries.plus(plays).plus(lost));
+      }
+    ),
     lastIsPrev: r.law('lastPost is the post of the last pointer or focus event', ({ last, prev }) =>
       last.eq(prev)
     ),
@@ -143,11 +198,23 @@ function lawsOf(r: ReturnType<typeof placement>) {
     onePerPost: r.law(NAMES.onePerPost, ({ oF, oR, qF, qR }) =>
       oF.plus(oR).atMost(1).and(qF.plus(qR).atMost(1))
     ),
-    work: r.law(NAMES.work, ({ scans, entries, plays }) => scans.atMost(entries.plus(plays))),
+    work: r.law(NAMES.work, ({ scans, entries, plays, lost }) =>
+      scans.atMost(entries.plus(plays).plus(lost))
+    ),
     entry: r.stepLaw(
       NAMES.entry,
       ({ t }, a) => showsO(a).and(t.eq(2).implies(showsQ(a))),
       ({ scanning, t }) => scanning.and(t.eq(1).or(t.eq(2)))
+    ),
+    restore: r.stepLaw(
+      NAMES.restore,
+      ({ t }, a) =>
+        t
+          .eq(1)
+          .implies(showsO(a))
+          .and(t.eq(2).implies(showsQ(a))),
+      ({ isNP, t, oDetached, qDetached }) =>
+        isNP.and(t.eq(1).and(oDetached).or(t.eq(2).and(qDetached)))
     ),
     // A known gap, kept refuted on purpose.
     gap: r.stepLaw(
@@ -159,7 +226,7 @@ function lawsOf(r: ReturnType<typeof placement>) {
 }
 
 // The shipped content.js on a fake page, read back as the model's state.
-function shippedPage() {
+function shippedPage(options: { barCanSwitch?: boolean } = {}) {
   const script = loadContentScript();
   const body = new FakeElement('body');
   const outside = body.appendChild(new FakeElement('div'));
@@ -170,10 +237,13 @@ function shippedPage() {
   };
   const o = makePost(body);
   const q = makePost(o.appendChild(new FakeElement('div'))); // the quote card
-  const posts = [null, o, q, makePost(body), makePost(body)];
+  const p3 = makePost(body);
+  const p4 = makePost(body);
+  const posts = [null, o, q, p3, p4];
   const videos = new Map<FakeElement | null, FakeElement>(); // a post's own video
-  const bars = new Map<FakeElement, { el: FakeElement; level: number }>();
+  const bars = new Map<FakeElement, { fallback?: FakeElement; real?: FakeElement }>();
   let scans = 0;
+  let lost = 0;
 
   const makeBar = (level: number) => {
     const group = new FakeElement('div', { role: 'group' });
@@ -185,13 +255,20 @@ function shippedPage() {
     if (!videos.has(post))
       videos.set(post, (post ?? outside).appendChild(new FakeElement('video')));
   };
+  const pointerTarget = (post: FakeElement | null, real: boolean) => {
+    if (!post) return outside;
+    if (!real) return post.children[0];
+    const bar = bars.get(post)?.real ?? bars.get(post)?.fallback;
+    if (bar?.children[0]) return bar.children[0];
+    return videos.get(post) ?? post.children[0];
+  };
 
   return {
     apply({ ev, t, real }: { ev: string; t: number; real: boolean }) {
       const post = posts[t];
       if (ev === 'pointer' || ev === 'focus') {
         const type = ev === 'pointer' ? 'pointerover' : 'focusin';
-        if (script.fire(type, post?.children[0] ?? outside)) scans++;
+        if (script.fire(type, pointerTarget(post, real))) scans++;
       } else if (ev === 'play') {
         mount(post); // the rule assumes O and Q already have theirs
         if (script.fire('play', videos.get(post)!)) scans++;
@@ -199,23 +276,50 @@ function shippedPage() {
         mount(ev === 'mountO' ? o : q);
       } else if (ev === 'barO' || ev === 'barQ') {
         const owner = ev === 'barO' ? o : q;
-        const level = real ? REAL : FALLBACK;
-        if (!bars.has(owner)) bars.set(owner, { el: owner.appendChild(makeBar(level)), level });
+        const entry = bars.get(owner) ?? {};
+        if (options.barCanSwitch) {
+          if (real) {
+            if (!entry.real) entry.real = owner.appendChild(makeBar(REAL));
+          } else if (!entry.fallback && !entry.real) {
+            entry.fallback = owner.appendChild(makeBar(FALLBACK));
+          }
+          bars.set(owner, entry);
+        } else if (!entry.fallback && !entry.real) {
+          if (real) entry.real = owner.appendChild(makeBar(REAL));
+          else entry.fallback = owner.appendChild(makeBar(FALLBACK));
+          bars.set(owner, entry);
+        }
       } else {
-        const bar = bars.get(ev === 'rerenderO' ? o : q);
-        if (bar) {
-          const fresh = makeBar(bar.level);
-          bar.el.replaceWith(fresh);
-          bar.el = fresh;
+        const entry = bars.get(ev === 'rerenderO' ? o : q);
+        if (entry) {
+          const hadOurs =
+            Boolean(entry.fallback?.children.some((el) => script.isOurs(el))) ||
+            Boolean(entry.real?.children.some((el) => script.isOurs(el)));
+          if (hadOurs) lost++;
+          if (entry.fallback) {
+            const fresh = makeBar(FALLBACK);
+            entry.fallback.replaceWith(fresh);
+            entry.fallback = fresh;
+          }
+          if (entry.real) {
+            const fresh = makeBar(REAL);
+            entry.real.replaceWith(fresh);
+            entry.real = fresh;
+          }
         }
       }
     },
     state() {
       const ours = (owner: FakeElement) => {
-        const bar = bars.get(owner);
-        const n = bar ? bar.el.children.filter((el) => script.isOurs(el)).length : 0;
-        const level = bar?.level ?? NO_BAR;
-        return { level, fallback: level === FALLBACK ? n : 0, realRow: level === REAL ? n : 0 };
+        const entry = bars.get(owner);
+        const fallback = entry?.fallback
+          ? entry.fallback.children.filter((el) => script.isOurs(el)).length
+          : 0;
+        const realRow = entry?.real
+          ? entry.real.children.filter((el) => script.isOurs(el)).length
+          : 0;
+        const level = entry?.real ? REAL : entry?.fallback ? FALLBACK : NO_BAR;
+        return { level, fallback, realRow };
       };
       const [os, qs] = [ours(o), ours(q)];
       const all = body.querySelectorAll('button').filter((el) => script.isOurs(el)).length;
@@ -232,7 +336,10 @@ function shippedPage() {
         oR: os.realRow,
         qF: qs.fallback,
         qR: qs.realRow,
+        oHad: script.hasPostButton(o),
+        qHad: script.hasPostButton(q),
         scans,
+        lost,
       };
     },
   };
@@ -263,13 +370,22 @@ const refuted = (label: string, verdict: any, law: string) =>
 
 const shipped = placement('button placement');
 const L = lawsOf(shipped);
-const laws = [L.barKinds, L.barsAgree, L.lastIsPrev, L.onePerPost, L.work];
+const laws = [
+  L.barKinds,
+  L.barsAgree,
+  L.countNeedsHad,
+  L.hadNeedsVidBar,
+  L.workBound,
+  L.lastIsPrev,
+  L.onePerPost,
+  L.work,
+];
 
 proven(
-  `proven: ${NAMES.onePerPost}; ${NAMES.work}; ${NAMES.entry}`,
-  proveSteps(shipped, laws, [L.entry], { search: false })
+  `proven: ${NAMES.onePerPost}; ${NAMES.work}; ${NAMES.entry}; ${NAMES.restore}`,
+  proveSteps(shipped, laws, [L.entry, L.restore], { search: false })
 );
-const cross = shipped.crossCheck(laws, [L.entry]);
+const cross = shipped.crossCheck(laws, [L.entry, L.restore]);
 report(`laws replay as stated (${cross.checked} checks)`, !cross.failure, cross.failure);
 
 // content.js itself, on random runs and on the runs that matter.
@@ -304,6 +420,9 @@ const conform = shipped.compare(
       { ev: 'play', t: 2, real: false },
       { ev: 'rerenderO', t: 0, real: false },
       { ev: 'focus', t: 1, real: false },
+      { ev: 'pointer', t: 1, real: false },
+      { ev: 'rerenderO', t: 0, real: false },
+      { ev: 'pointer', t: 1, real: false },
       { ev: 'pointer', t: 3, real: false },
       { ev: 'play', t: 0, real: false },
       { ev: 'pointer', t: 3, real: false },
@@ -317,17 +436,225 @@ report(
 );
 
 // The known gap: a video mounted, or a bar redrawn, after the pointer entered.
-// The next play or re-entry adds the button.
+// The next play, re-entry, or move on the post after a dropped button adds it.
 refuted(`known gap: ${NAMES.gap}`, proveSteps(shipped, [], [L.gap]), NAMES.gap);
 
-// The assumption onePerPost rests on: findActionBar never moves from a fallback
-// group to the real row for the same post.
+// Even if findActionBar switches from a fallback group to the real row,
+// postButtons moves the existing button instead of adding a second one.
 const switching = placement('bar can switch', { barCanSwitch: true });
-refuted(
-  'assumption: if the bar can switch, a post can show two buttons',
-  proveSteps(switching, [lawsOf(switching).onePerPost], []),
-  NAMES.onePerPost
+const sL = lawsOf(switching);
+proven(
+  'proven: switching from fallback to real bar keeps at most one button',
+  proveSteps(
+    switching,
+    [
+      sL.barKinds,
+      sL.onePerPost,
+      switching.law('no real-bar buttons under fallback', ({ oBar, qBar, oR, qR }) =>
+        oBar
+          .atMost(FALLBACK)
+          .implies(oR.eq(0))
+          .and(qBar.atMost(FALLBACK).implies(qR.eq(0)))
+      ),
+    ],
+    [],
+    { search: false }
+  )
 );
+const switchPage = { current: shippedPage({ barCanSwitch: true }) };
+const switchConform = switching.compare(
+  {
+    init: () => {
+      switchPage.current = shippedPage({ barCanSwitch: true });
+      return switchPage.current.state();
+    },
+    step: (_params, _state, request) => {
+      switchPage.current.apply(request as { ev: string; t: number; real: boolean });
+      return switchPage.current.state();
+    },
+  },
+  {
+    trials: 200,
+    depth: 30,
+    draw: (rand: (k: number) => number) => ({
+      ev: EVENTS[rand(EVENTS.length)],
+      t: rand(5),
+      real: rand(2) === 1,
+    }),
+    edges: [
+      { ev: 'mountO', t: 0, real: false },
+      { ev: 'barO', t: 0, real: false },
+      { ev: 'pointer', t: 1, real: false },
+      { ev: 'barO', t: 0, real: true },
+      { ev: 'pointer', t: 3, real: false },
+      { ev: 'pointer', t: 1, real: false },
+      { ev: 'rerenderO', t: 0, real: false },
+      { ev: 'pointer', t: 1, real: false },
+    ],
+  } as any
+);
+report(
+  `shipped content.js matches the bar-switching rule (${switchConform.checked} fields compared)`,
+  !switchConform.failure,
+  switchConform.failure
+);
+
+// Targeted regression checks on shipped content.js for DOM cases outside the
+// two-post state machine (modals, recycling, last-resort bars, tweet IDs).
+function runDomRegressions() {
+  const makeGroup = (count = 4, withMarker = false) => {
+    const g = new FakeElement('div', { role: 'group' });
+    if (withMarker) g.appendChild(new FakeElement('button', { 'data-testid': 'like' }));
+    while (g.children.length < count) g.appendChild(new FakeElement('button'));
+    return g;
+  };
+  const oursIn = (el: FakeElement, s: ReturnType<typeof loadContentScript>) =>
+    el.querySelectorAll('button').filter((b) => s.isOurs(b)).length;
+
+  // 1. Hovering inside a non-video post's [role="group"] does no extra scans.
+  {
+    const s = loadContentScript();
+    const body = new FakeElement('body');
+    const post = body.appendChild(new FakeElement('article', { 'data-testid': 'tweet' }));
+    const text = post.appendChild(new FakeElement('div'));
+    const bar = post.appendChild(makeGroup(4));
+    const first = s.fire('pointerover', text);
+    const onBar = s.fire('pointerover', bar.children[0]) + s.fire('pointerover', bar.children[1]);
+    report(
+      'regression: hovering action bar of non-video post triggers no retries',
+      first === 1 && onBar === 0,
+      `first=${first}, onBar=${onBar}`
+    );
+  }
+
+  // 2. Recycled article (video removed) drops stale button and clears retries.
+  {
+    const s = loadContentScript();
+    const body = new FakeElement('body');
+    const post = body.appendChild(new FakeElement('article', { 'data-testid': 'tweet' }));
+    const text = post.appendChild(new FakeElement('div'));
+    const video = post.appendChild(new FakeElement('video'));
+    const bar = post.appendChild(makeGroup(4));
+    s.fire('pointerover', text);
+    const hadBtn = oursIn(bar, s) === 1;
+    video.remove();
+    bar.replaceWith(makeGroup(4)); // detached old button, now non-video post
+    const afterRecycle = s.fire('pointerover', text);
+    const repeat = s.fire('pointerover', text);
+    report(
+      'regression: recycled non-video post clears detached button without repeat scans',
+      hadBtn &&
+        afterRecycle === 1 &&
+        repeat === 0 &&
+        !s.hasPostButton(post) &&
+        oursIn(post, s) === 0,
+      `hadBtn=${hadBtn}, afterRecycle=${afterRecycle}, repeat=${repeat}, has=${s.hasPostButton(post)}`
+    );
+  }
+
+  // 3. Reply modal containing a video tweet never injects into composer toolbar.
+  {
+    const s = loadContentScript();
+    const body = new FakeElement('body');
+    const modal = body.appendChild(
+      new FakeElement('div', { role: 'dialog', 'aria-modal': 'true' })
+    );
+    const tweet = modal.appendChild(new FakeElement('article', { 'data-testid': 'tweet' }));
+    tweet.appendChild(new FakeElement('video'));
+    tweet.appendChild(makeGroup(4));
+    const composer = modal.appendChild(new FakeElement('div'));
+    const composerBar = composer.appendChild(makeGroup(5));
+    const first = s.fire('pointerover', composer);
+    const second = s.fire('pointerover', composerBar.children[0]);
+    report(
+      'regression: reply modal ignores nested tweet video and skips composer bar',
+      first === 1 && second === 0 && oursIn(composerBar, s) === 0,
+      `first=${first}, second=${second}, composerButtons=${oursIn(composerBar, s)}`
+    );
+  }
+
+  // 4. Lightbox modal with sidebar replies injects into modal bar & reads URL ID.
+  {
+    const body = new FakeElement('body');
+    const modal = body.appendChild(new FakeElement('div', { 'aria-modal': 'true' }));
+    const video = modal.appendChild(new FakeElement('video'));
+    const modalBar = modal.appendChild(makeGroup(4, true));
+    const reply = modal.appendChild(new FakeElement('article', { 'data-testid': 'tweet' }));
+    const replyLink = reply.appendChild(
+      new FakeElement('a', { href: 'https://x.com/u/status/99999' })
+    );
+    replyLink.appendChild(new FakeElement('time'));
+    const replyBar = reply.appendChild(makeGroup(4, true));
+    const s = loadContentScript({ root: body, pathname: '/alice/status/12345/video/1' });
+    const id = s.getTweetId(modal);
+    report(
+      'regression: lightbox modal places button in modal bar and ignores sidebar reply ID',
+      oursIn(modalBar, s) === 1 && oursIn(replyBar, s) === 0 && id === '12345' && Boolean(video),
+      `modalBtns=${oursIn(modalBar, s)}, replyBtns=${oursIn(replyBar, s)}, id=${id}`
+    );
+  }
+
+  // 5. getTweetId does not fall back to location.pathname for replies/quotes.
+  {
+    const body = new FakeElement('body');
+    const focal = body.appendChild(new FakeElement('article', { 'data-testid': 'tweet' }));
+    const quote = focal.appendChild(new FakeElement('article', { 'data-testid': 'tweet' }));
+    const reply = body.appendChild(new FakeElement('article', { 'data-testid': 'tweet' }));
+    const sMulti = loadContentScript({ root: body, pathname: '/alice/status/11111' });
+    const soloBody = new FakeElement('body');
+    const solo = soloBody.appendChild(new FakeElement('article', { 'data-testid': 'tweet' }));
+    const sSolo = loadContentScript({ root: soloBody, pathname: '/alice/status/11111' });
+    report(
+      'regression: URL fallback applies to standalone post, not replies or quotes',
+      sMulti.getTweetId(quote) === null &&
+        sMulti.getTweetId(reply) === null &&
+        sSolo.getTweetId(solo) === '11111',
+      `quote=${sMulti.getTweetId(quote)}, reply=${sMulti.getTweetId(reply)}, solo=${sSolo.getTweetId(solo)}`
+    );
+  }
+
+  // 6. Last-resort findActionBar (no role="group") skips nested quote markers.
+  {
+    const s = loadContentScript();
+    const body = new FakeElement('body');
+    const outer = body.appendChild(new FakeElement('article', { 'data-testid': 'tweet' }));
+    const quote = outer.appendChild(new FakeElement('article', { 'data-testid': 'tweet' }));
+    quote.appendChild(new FakeElement('div', { 'data-testid': 'videoPlayer' }));
+    const quoteRow = quote.appendChild(new FakeElement('div'));
+    quoteRow.appendChild(new FakeElement('button', { 'data-testid': 'like' }));
+    quoteRow.appendChild(new FakeElement('button'));
+    quoteRow.appendChild(new FakeElement('button'));
+    const outerRow = outer.appendChild(new FakeElement('div'));
+    outerRow.appendChild(new FakeElement('button', { 'data-testid': 'reply' }));
+    outerRow.appendChild(new FakeElement('button', { 'data-testid': 'retweet' }));
+    outerRow.appendChild(new FakeElement('button', { 'data-testid': 'like' }));
+    s.fire('pointerover', outer);
+    report(
+      'regression: last-resort action bar skips quoted tweet markers and covers videoPlayer',
+      oursIn(outerRow, s) === 1 && oursIn(quoteRow, s) === 0,
+      `outer=${oursIn(outerRow, s)}, quote=${oursIn(quoteRow, s)}`
+    );
+  }
+
+  // 7. loadedmetadata adds button without moving lastPost.
+  {
+    const s = loadContentScript();
+    const body = new FakeElement('body');
+    const p1 = body.appendChild(new FakeElement('article', { 'data-testid': 'tweet' }));
+    const p2 = body.appendChild(new FakeElement('article', { 'data-testid': 'tweet' }));
+    const vid = p2.appendChild(new FakeElement('video'));
+    const bar = p2.appendChild(makeGroup(4));
+    s.fire('pointerover', p1);
+    s.fire('loadedmetadata', vid);
+    report(
+      'regression: loadedmetadata injects button without moving lastPost',
+      oursIn(bar, s) === 1 && s.lastPost() === p1,
+      `btns=${oursIn(bar, s)}, sameLast=${s.lastPost() === p1}`
+    );
+  }
+}
+
+runDomRegressions();
 
 // Broken variants, each refused by the law that rules it out.
 const broken: [string, Variant, (l: ReturnType<typeof lawsOf>) => [any[], any[]], string][] = [
@@ -340,6 +667,12 @@ const broken: [string, Variant, (l: ReturnType<typeof lawsOf>) => [any[], any[]]
   ['without the lastPost check', { noDedupe: true }, (l) => [[l.work], []], NAMES.work],
   ['with play moving lastPost', { playMovesLast: true }, (l) => [[l.work], []], NAMES.work],
   ['without buttons on quoting posts', { noOuterPosts: true }, (l) => [[], [l.entry]], NAMES.entry],
+  [
+    'without detached-button retry',
+    { noReconnectCheck: true },
+    (l) => [[l.countNeedsHad, l.hadNeedsVidBar], [l.restore]],
+    NAMES.restore,
+  ],
 ];
 for (const [label, variant, pick, law] of broken) {
   const r = placement(label, variant);

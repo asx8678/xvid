@@ -5,30 +5,32 @@ the highest-quality MP4.
 
 ## How it works
 
-When you point at a post with a video, or its video starts playing, a download
-icon appears in the post's action bar. Clicking it sends the post ID to the
-extension's service worker, which looks the post up through X's public embed
+When you point at a post with a video, or its video loads or starts playing, a
+download icon appears in the post's action bar. Clicking it sends the post ID to
+the extension's service worker, which looks the post up through X's public embed
 API, picks the highest-bitrate MP4 and saves it with Chrome's downloads. On a
 post without its own video, such as a quote, it saves the quoted post's video.
 
-The whole extension is 391 lines (298 without comments and blank lines), with
+The whole extension is 518 lines (400 without comments and blank lines), with
 no dependencies and no build step:
 
 | File            | Lines | Job                                 |
 | --------------- | ----: | ----------------------------------- |
-| `content.js`    |   153 | adds the button, sends the post ID  |
-| `background.js` |   163 | finds the best MP4 and downloads it |
-| `content.css`   |    48 | button style                        |
+| `content.js`    |   257 | adds the button, sends the post ID  |
+| `background.js` |   184 | finds the best MP4 and downloads it |
+| `content.css`   |    50 | button style                        |
 | `manifest.json` |    27 | permissions and wiring              |
 
 ## Why it's light
 
-- It doesn't watch the page: no MutationObserver, polling timers or page
-  scans. It reacts only when the pointer or keyboard focus enters a post, or a
-  video starts playing, and then checks just that post.
+- It doesn't watch the page: no MutationObserver, polling timers or recurring
+  page scans. Beyond a one-time pass when the page loads, it reacts only when
+  the pointer or keyboard focus enters a post, or a video loads or starts
+  playing, and then checks just that post.
 - The service worker sleeps until you click the button.
-- It runs only on x.com. Apart from that it asks only for `downloads` and
-  access to `cdn.syndication.twimg.com`, the post lookup.
+- It runs only on `x.com` (`x.com`, `mobile.x.com` and `pro.x.com`). Apart from
+  that it asks only for `downloads` and access to `cdn.syndication.twimg.com`,
+  the post lookup.
 - Measured on x.com: about 0.0015% of one CPU core while the mouse moves
   constantly, and nothing while idle.
 

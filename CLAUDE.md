@@ -26,9 +26,11 @@ No runtime dependencies:
 - `manifest.json` — MV3 manifest; minimal permissions (`downloads`, plus the
   `cdn.syndication.twimg.com` host: its CORS only allows X's own embed
   origin, so the lookup needs it).
-- `content.js` — runs in the ISOLATED world on x.com. No MutationObserver,
-  timers or scans: a video post gets its button when the pointer or keyboard
-  focus enters it or its video starts playing. The tweet ID is read on click.
+- `content.js` — runs in the ISOLATED world on `x.com`, `mobile.x.com` and
+  `pro.x.com`. No MutationObserver, timers or recurring scans: after a one-time
+  pass at `document_idle`, a video post or lightbox gets its button when the
+  pointer or keyboard focus enters it or its video loads/starts playing. The
+  tweet ID is read on click.
 - `content.css` — download button styling.
 - `background.js` — service worker. Resolves the post via the syndication API
   (falling back to the quoted post), picks the best MP4 variant,
