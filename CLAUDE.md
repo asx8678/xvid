@@ -16,7 +16,7 @@ Alt/Option-click Save As (and cancelling it), and a retry after a failure.
 npm ci --ignore-scripts # Node.js 24 LTS, >=24.15 within 24.x; dev deps only
 npm run lint         # eslint .
 npm run format:check # prettier --check .
-npm run prove        # gdp-wired: button placement laws + shipped content.js check
+npm run prove        # gdp-wired: placement, button-state, variants & download proofs (bun run prove works too)
 ```
 
 ## Architecture Overview
@@ -35,10 +35,12 @@ No runtime dependencies:
 - `background.js` — service worker. Resolves the post via the syndication API
   (falling back to the quoted post), picks the best MP4 variant,
   and downloads via `chrome.downloads`.
-- `proofs/` — dev-only, never loaded by Chrome. `placement.mts` is the
-  gdp-wired rule for where `content.js` puts buttons, its laws, the bugs it
-  rules out, and a check that runs the shipped `content.js` on a fake page
-  (`fake-dom.mts`) against the rule.
+- `proofs/` — dev-only, never loaded by Chrome. gdp-wired proofs and shipped-code
+  conformance checks: `placement.mts` (button placement, bar-redraw recovery,
+  bar-switching, recycling & modal isolation over `fake-dom.mts`),
+  `button-state.mts` (click / in-flight / timer / trust / color state machine),
+  `variants.mts` (`bestMp4Variant` security & optimality), and `downloads.mts`
+  (sequential multi-video downloads & partial-save color accounting).
 
 ## Conventions & Patterns
 

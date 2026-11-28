@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "xHelper",
-  "version": "4.0.6",
+  "version": "4.0.7",
   "description": "Adds a download button to X.com videos that always saves the highest-quality MP4.",
   "homepage_url": "https://github.com/asx8678/xvid",
   "minimum_chrome_version": "111",

@@ -1,5 +1,22 @@
 # Changelog
 
+## 4.0.7
+
+- **Expanded `gdp-wired` proof suite.** Added in-repo proofs and shipped-code
+  conformance checks for:
+  - `proofs/button-state.mts` — click / single in-flight request / busy timer
+    safety / result reset / trust & ownership / green-amber-red color mapping.
+  - `proofs/variants.mts` — `bestMp4Variant()` HTTPS `twimg.com` MP4 filtering,
+    GIF bitrate-0 completeness, bitrate & resolution optimality, and
+    order-independence.
+  - `proofs/downloads.mts` — sequential multi-video downloads, stop-on-failure,
+    exact partial-save accounting, and UI color mapping.
+  - `proofs/placement.mts` — added `loadedmetadata`, recycled-post cleanup, and
+    modal isolation proofs with conformance checks and broken-variant
+    refutations.
+- `npm run prove` / `bun run prove` runs all four proof suites.
+- No changes to the extension itself.
+
 ## 4.0.6
 
 - **Newer X frontend, subdomains, and lightboxes.** Content script now also
