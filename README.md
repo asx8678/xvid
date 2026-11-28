@@ -11,13 +11,13 @@ the extension's service worker, which looks the post up through X's public embed
 API, picks the highest-bitrate MP4 and saves it with Chrome's downloads. On a
 post without its own video, such as a quote, it saves the quoted post's video.
 
-The whole extension is 518 lines (400 without comments and blank lines), with
+The whole extension is 533 lines (415 without comments and blank lines), with
 no dependencies and no build step:
 
 | File            | Lines | Job                                 |
 | --------------- | ----: | ----------------------------------- |
-| `content.js`    |   257 | adds the button, sends the post ID  |
-| `background.js` |   184 | finds the best MP4 and downloads it |
+| `content.js`    |   258 | adds the button, sends the post ID  |
+| `background.js` |   198 | finds the best MP4 and downloads it |
 | `content.css`   |    50 | button style                        |
 | `manifest.json` |    27 | permissions and wiring              |
 

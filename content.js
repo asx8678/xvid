@@ -143,6 +143,7 @@ function addButton(post) {
   const prev = postButtons.get(post);
   if (!hasVideo(post, isTweet)) {
     if (prev) {
+      clearTimeout(resetTimers.get(prev));
       if (prev.isConnected) prev.remove();
       postButtons.delete(post);
     }
@@ -153,7 +154,7 @@ function addButton(post) {
 
   if (prev && prev.parentElement === bar) return;
   if ([...bar.children].some((child) => buttons.has(child))) return;
-  if (prev?.isConnected) {
+  if (prev) {
     bar.appendChild(prev);
     return;
   }

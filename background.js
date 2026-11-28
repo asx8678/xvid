@@ -100,6 +100,13 @@ async function fetchTweetMetadata(tweetId) {
   const rawMedia = videoMediaDetails(source);
   const mediaItems = rawMedia.map(bestMp4Variant).filter(Boolean);
   if (!mediaItems.length) {
+    if (
+      !rawMedia.length &&
+      (data?.quoted_tweet?.__typename === 'TweetTombstone' ||
+        data?.quoted_status?.__typename === 'TweetTombstone')
+    ) {
+      throw new Error(UNAVAILABLE);
+    }
     throw new Error(
       rawMedia.length
         ? 'The post has video media, but no direct MP4 variants were exposed.'
@@ -151,7 +158,13 @@ function bestMp4Variant(media) {
   let best = null;
 
   for (const variant of media?.video_info?.variants ?? []) {
-    if (variant?.content_type !== 'video/mp4' || typeof variant.url !== 'string') continue;
+    if (
+      typeof variant?.content_type !== 'string' ||
+      !/^video\/mp4(?:\s*;|$)/i.test(variant.content_type.trim()) ||
+      typeof variant.url !== 'string'
+    ) {
+      continue;
+    }
 
     let parsed;
     try {
@@ -162,7 +175,8 @@ function bestMp4Variant(media) {
     if (parsed.protocol !== 'https:' || !/(^|\.)twimg\.com$/i.test(parsed.hostname)) continue;
 
     // The API sometimes serves bitrates as strings; Number() coerces both.
-    const bitrate = Number(variant.bitrate) > 0 ? Number(variant.bitrate) : 0;
+    const rawBitrate = Number(variant.bitrate);
+    const bitrate = Number.isFinite(rawBitrate) && rawBitrate > 0 ? rawBitrate : 0;
     const resolution = parsed.pathname.match(/\/(\d+x\d+)\//)?.[1] || '';
     const [w, h] = resolution.split('x');
     const area = (Number(w) || 0) * (Number(h) || 0);

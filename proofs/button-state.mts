@@ -6,7 +6,7 @@ import vm from 'node:vm';
 import { bool, nat, no, oneOf, proveSteps, rule, same, when, yes } from 'gdp-wired';
 import { FakeElement } from './fake-dom.mts';
 
-const EVENTS = ['click', 'reply', 'timeout'] as const;
+const EVENTS = ['click', 'reply', 'timeout', 'redraw'] as const;
 const STATES = ['idle', 'busy', 'ok', 'part', 'err'] as const;
 
 type Variant = {
@@ -15,6 +15,7 @@ type Variant = {
   noClearTimer?: boolean; // setState skips clearTimeout on new state
   redOnPartial?: boolean; // onClick treats saved > 0 as 'err' instead of 'part'
   noTrustCheck?: boolean; // onClick skips event.isTrusted / buttons.has(btn)
+  recreateOnRedraw?: boolean; // addButton creates a fresh idle button instead of re-attaching prev
 };
 
 function buttonState(name: string, v: Variant = {}) {
@@ -51,6 +52,7 @@ function buttonState(name: string, v: Variant = {}) {
       const replyPart = isReply.and(chromeErr.not(), ok.not(), v.redOnPartial ? no : saved.gt(0));
       const replyErr = isReply.and(replyOk.not(), replyPart.not());
       const isTimeout = ev.is('timeout');
+      const isRedraw = ev.is('redraw');
       return {
         validClick,
         handledClick,
@@ -62,22 +64,32 @@ function buttonState(name: string, v: Variant = {}) {
         replyPart,
         replyErr,
         isTimeout,
+        isRedraw,
       };
     })
     .step((s) => {
+      const resetByRedraw = v.recreateOnRedraw ? s.isRedraw : no;
       const nextVis = when(
-        s.startsReq,
-        'busy',
+        resetByRedraw,
+        'idle',
         when(
-          s.missingId.or(s.syncFail, s.replyErr),
-          'err',
-          when(s.replyOk, 'ok', when(s.replyPart, 'part', when(s.isTimeout, 'idle', s.vis)))
+          s.startsReq,
+          'busy',
+          when(
+            s.missingId.or(s.syncFail, s.replyErr),
+            'err',
+            when(s.replyOk, 'ok', when(s.replyPart, 'part', when(s.isTimeout, 'idle', s.vis)))
+          )
         )
       );
       const nextTimer = when(
-        s.startsReq,
-        v.timerOnBusy ? yes : v.noClearTimer ? s.timerArmed : no,
-        when(s.missingId.or(s.syncFail, s.isReply), yes, when(s.isTimeout, no, s.timerArmed))
+        resetByRedraw,
+        no,
+        when(
+          s.startsReq,
+          v.timerOnBusy ? yes : v.noClearTimer ? s.timerArmed : no,
+          when(s.missingId.or(s.syncFail, s.isReply), yes, when(s.isTimeout, no, s.timerArmed))
+        )
       );
       return {
         vis: nextVis,
@@ -239,12 +251,12 @@ function shippedButton() {
     new ClickableElement('a', { href: 'https://x.com/alice/status/123456789' })
   );
   link.appendChild(new ClickableElement('time'));
-  const bar = post.appendChild(new ClickableElement('div', { role: 'group' }));
+  let bar = post.appendChild(new ClickableElement('div', { role: 'group' }));
   for (let i = 0; i < 4; i++) bar.appendChild(new ClickableElement('button'));
 
   // Let content.js inject its own button.
   listeners.get('pointerover')!({ type: 'pointerover', target: post });
-  const btn = bar.children.find((el) => el.className === 'xvd') as ClickableElement;
+  let btn = bar.children.find((el) => el.className === 'xvd') as ClickableElement;
   if (!btn) throw new Error('content.js did not inject button');
 
   // A page-forged element wearing .xvd that is NOT in content.js's private WeakSet.
@@ -299,6 +311,17 @@ function shippedButton() {
         lastError = req.chromeErr ? { message: 'Message port closed' } : undefined;
         cb(req.chromeErr ? undefined : { ok: req.ok, saved: req.saved, err: 'Download failed' });
         lastError = undefined;
+      } else if (req.ev === 'redraw') {
+        const fresh = new ClickableElement('div', { role: 'group' });
+        for (let i = 0; i < 4; i++) fresh.appendChild(new ClickableElement('button'));
+        bar.replaceWith(fresh);
+        bar = fresh;
+        listeners.get('pointerover')!({ type: 'pointerover', target: post });
+        const restored = bar.children.find((el) => el.className === 'xvd') as ClickableElement;
+        if (!restored) throw new Error('content.js did not restore button after bar redraw');
+        if (restored !== btn)
+          throw new Error('content.js recreated button instead of re-attaching');
+        btn = restored;
       } else {
         const first = timers.entries().next().value as [number, () => void] | undefined;
         if (!first) throw new Error('timeout without armed timer');
@@ -508,6 +531,12 @@ const broken: [string, Variant, (l: ReturnType<typeof lawsOf>) => [any[], any[]]
     { noTrustCheck: true },
     (l) => [[], [l.ignoreBadClick]],
     NAMES.ignoreBadClick,
+  ],
+  [
+    'recreating button on bar redraw while busy',
+    { recreateOnRedraw: true },
+    (l) => [[l.oneInFlight], []],
+    NAMES.oneInFlight,
   ],
 ];
 for (const [label, variant, pick, law] of broken) {

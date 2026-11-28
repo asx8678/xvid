@@ -161,15 +161,16 @@ function shippedVariants() {
         : ['http://video.twimg.com', 'https://evil-twimg.com', 'https://twimg.com.evil.com'];
       const host = hosts[(seen.length + req.bitrate) % hosts.length];
       const url = `${host}/ext_tw_video/1/vid${pathRes}clip.mp4`;
-      const content_type = req.isMp4 ? 'video/mp4' : 'application/x-mpegURL';
-      // Exercise string bitrates and missing/non-positive bitrates just like X's API.
+      const mp4Types = ['video/mp4', 'video/mp4; codecs="avc1.640028"', 'VIDEO/MP4'];
+      const badTypes = ['application/x-mpegURL', 'video/mp42', 'video/webm'];
+      const content_type = req.isMp4
+        ? mp4Types[seen.length % mp4Types.length]
+        : badTypes[seen.length % badTypes.length];
+      // Exercise string bitrates, missing/non-positive, and non-finite values.
+      const zeroLike = [undefined, 0, -10, Infinity, 'NaN'];
       const bitrate =
         req.bitrate === 0
-          ? seen.length % 3 === 0
-            ? undefined
-            : seen.length % 3 === 1
-              ? 0
-              : -10
+          ? zeroLike[seen.length % zeroLike.length]
           : seen.length % 2 === 0
             ? String(req.bitrate)
             : req.bitrate;

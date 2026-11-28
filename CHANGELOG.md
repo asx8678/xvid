@@ -1,5 +1,23 @@
 # Changelog
 
+## 4.0.8
+
+- **Preserve button state across bar redraws.** `addButton()` now re-attaches
+  the post's existing button (`if (prev)`) instead of creating a fresh idle
+  button after a bar redraw, preserving in-flight `busy` state, single-request
+  exclusivity per post, reply feedback, and active timers while avoiding extra
+  DOM/SVG churn.
+- **Cancel orphaned timers on recycled posts.** Removing a stale button from a
+  post recycled without video now clears its pending reset timer.
+- **Hardened MP4 variant and tombstone handling.** `bestMp4Variant()` accepts
+  case-insensitive / codec-parameterized `video/mp4` MIME types and requires
+  finite positive bitrates; quoting a `TweetTombstone` now reports
+  "This post is unavailable or restricted." instead of "No downloadable video
+  was found in that post."
+- **Proofs.** `proofs/button-state.mts` now models bar redraws and refutes
+  recreating the button while busy (`recreateOnRedraw`); `proofs/variants.mts`
+  conformance-tests parameterized MIME types and non-finite bitrates.
+
 ## 4.0.7
 
 - **Expanded `gdp-wired` proof suite.** Added in-repo proofs and shipped-code
