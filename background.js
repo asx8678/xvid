@@ -15,18 +15,19 @@ const LOOKUP_ERRORS = {
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   if (msg?.action !== 'download') return false;
 
-  const tweetId = String(msg.id ?? '');
-  const task = TWEET_ID_RE.test(tweetId)
-    ? downloadTweetMedia(tweetId, Boolean(msg.saveAs))
-    : Promise.resolve({ ok: false, err: 'Invalid tweet ID.' });
-
-  task
-    .then((result) => reply(result))
-    .catch((err) => reply({ ok: false, err: err?.message || 'Unknown error' }));
-  return true;
+  downloadTweetMedia(msg.id, Boolean(msg.saveAs)).then(reply, (err) =>
+    reply({ ok: false, started: 0, err: err?.message || 'Unknown error' })
+  );
+  return true; // Keep the message channel open for exactly one async response.
 });
 
+function isTweetId(id) {
+  return typeof id === 'string' && TWEET_ID_RE.test(id);
+}
+
+// started counts requests accepted by Chrome, not completed files.
 async function downloadTweetMedia(tweetId, saveAs) {
+  if (!isTweetId(tweetId)) throw new Error('Invalid tweet ID.');
   const metadata = await fetchTweetMetadata(tweetId);
   const total = metadata.mediaItems.length;
 
@@ -41,18 +42,17 @@ async function downloadTweetMedia(tweetId, saveAs) {
       });
     } catch (err) {
       if (!index) throw err;
-      // Some videos already started: say how many, not a plain failure. A retry
-      // saves them all again (uniquify keeps both copies).
+      // A retry starts the whole list again (uniquify keeps both copies).
       const reason = err?.message || 'Download failed';
       return {
         ok: false,
-        saved: index,
-        err: `Saved ${index} of ${total} videos. Video ${index + 1}: ${reason}`,
+        started: index,
+        err: `Started ${index} of ${total} downloads. Video ${index + 1}: ${reason}`,
       };
     }
   }
 
-  return { ok: true };
+  return { ok: true, started: total };
 }
 
 async function fetchTweetMetadata(tweetId) {
@@ -85,105 +85,92 @@ async function fetchTweetMetadata(tweetId) {
     throw new Error('X/Twitter returned invalid JSON for that post.');
   }
 
-  // A withheld or restricted post comes back as a tombstone, not an error.
+  return selectMediaSource(data, tweetId);
+}
+
+// Keep media and filename fields together. Only the post or its embedded
+// quote (current or legacy name) can supply media, never the reply parent.
+function selectMediaSource(data, requestedId) {
   if (data?.__typename === 'TweetTombstone') throw new Error(UNAVAILABLE);
 
-  // Prefer the post's own video, then the quoted post's (it is the one visibly
-  // embedded), so a button on a media-less quote still downloads the quoted
-  // video. Never the reply parent's: the parent is a separate post on the page,
-  // so its video is never the one beside this button. The API names the quoted
-  // post quoted_tweet; quoted_status is its older name.
-  const source =
-    [data, data?.quoted_tweet, data?.quoted_status].find(
-      (node) => videoMediaDetails(node).length
-    ) ?? data;
-  const rawMedia = videoMediaDetails(source);
-  const mediaItems = rawMedia.map(bestMp4Variant).filter(Boolean);
-  if (!mediaItems.length) {
-    if (
-      !rawMedia.length &&
-      (data?.quoted_tweet?.__typename === 'TweetTombstone' ||
-        data?.quoted_status?.__typename === 'TweetTombstone')
-    ) {
-      throw new Error(UNAVAILABLE);
+  const { quoted_tweet: quote, quoted_status: legacyQuote } = data ?? {};
+  for (const source of [data, quote, legacyQuote]) {
+    const mediaItems = collectMediaItems(source);
+    if (mediaItems === null) continue; // Only absence permits fallback, never an empty list.
+    if (!mediaItems.length) {
+      throw new Error('The post has video media, but no direct MP4 variants were exposed.');
     }
-    throw new Error(
-      rawMedia.length
-        ? 'The post has video media, but no direct MP4 variants were exposed.'
-        : 'No downloadable video was found in that post.'
-    );
-  }
 
-  // The API's ID and screen name land in the download filename, so trust them
-  // only when they look valid. Screen names are \w-only, so they are
-  // filesystem-safe as-is; the length cap is generous vs. X's 15-char limit.
-  const sourceId = String(source?.id_str ?? '');
-  const screenName = source?.user?.screen_name;
-  return {
-    tweetId: TWEET_ID_RE.test(sourceId) ? sourceId : tweetId,
-    screenName:
-      typeof screenName === 'string' && /^\w{1,30}$/.test(screenName) ? screenName : 'video',
-    mediaItems,
-  };
+    // Only use a valid ID and filesystem-safe screen name in the filename.
+    const screenName = source.user?.screen_name;
+    return {
+      tweetId: isTweetId(source.id_str) ? source.id_str : requestedId,
+      screenName:
+        typeof screenName === 'string' && /^\w{1,30}$/.test(screenName) ? screenName : 'video',
+      mediaItems,
+    };
+  }
+  if (quote?.__typename === 'TweetTombstone' || legacyQuote?.__typename === 'TweetTombstone') {
+    throw new Error(UNAVAILABLE);
+  }
+  throw new Error('No downloadable video was found in that post.');
 }
 
-function videoMediaDetails(node) {
-  const entries =
-    Array.isArray(node?.mediaDetails) && node.mediaDetails.length
-      ? node.mediaDetails
-      : Array.isArray(node?.media_details)
-        ? node.media_details
-        : [];
-  const videos = entries.filter((entry) => VIDEO_TYPES.has(entry?.type));
-  if (videos.length) return videos;
-
-  if (Array.isArray(node?.video?.variants) && node.video.variants.length) {
-    return [
-      {
-        type: 'video',
-        video_info: {
-          variants: node.video.variants.map((variant) => ({
-            content_type: variant?.content_type ?? variant?.type,
-            url: variant?.url ?? variant?.src,
-            bitrate: variant?.bitrate,
-          })),
-        },
-      },
-    ];
+// null: no video media (try the quote); []: video media, but no usable MP4.
+function collectMediaItems(node) {
+  const { mediaDetails, media_details, video } = node ?? {};
+  const entries = Array.isArray(mediaDetails) && mediaDetails.length ? mediaDetails : media_details;
+  let items = null;
+  if (Array.isArray(entries)) {
+    for (const entry of entries) {
+      if (!VIDEO_TYPES.has(entry?.type)) continue;
+      items ??= [];
+      const best = bestMp4Variant(entry.video_info?.variants);
+      if (best) items.push(best);
+    }
   }
-  return [];
+  if (items !== null) return items;
+
+  const variants = video?.variants;
+  if (!Array.isArray(variants) || !variants.length) return null;
+  const best = bestMp4Variant(variants, true);
+  return best ? [best] : [];
 }
 
-function bestMp4Variant(media) {
+function bestMp4Variant(variants, legacy = false) {
+  if (!Array.isArray(variants)) return null;
   let best = null;
 
-  for (const variant of media?.video_info?.variants ?? []) {
-    if (
-      typeof variant?.content_type !== 'string' ||
-      !/^video\/mp4(?:\s*;|$)/i.test(variant.content_type.trim()) ||
-      typeof variant.url !== 'string'
-    ) {
-      continue;
-    }
+  for (const variant of variants) {
+    if (!variant) continue;
+    const type = variant.content_type ?? (legacy ? variant.type : undefined);
+    const url = variant.url ?? (legacy ? variant.src : undefined);
+    if (typeof type !== 'string' || !/^video\/mp4(?:\s*;|$)/i.test(type.trim())) continue;
+    if (typeof url !== 'string') continue;
 
     let parsed;
     try {
-      parsed = new URL(variant.url);
+      parsed = new URL(url);
     } catch {
       continue;
     }
     if (parsed.protocol !== 'https:' || !/(^|\.)twimg\.com$/i.test(parsed.hostname)) continue;
 
-    // The API sometimes serves bitrates as strings; Number() coerces both.
-    const rawBitrate = Number(variant.bitrate);
+    // The API sometimes serves bitrates as strings. Unusable values rank as 0.
+    let rawBitrate;
+    try {
+      rawBitrate = Number(variant.bitrate);
+    } catch {
+      rawBitrate = 0;
+    }
     const bitrate = Number.isFinite(rawBitrate) && rawBitrate > 0 ? rawBitrate : 0;
-    const resolution = parsed.pathname.match(/\/(\d+x\d+)\//)?.[1] || '';
-    const [w, h] = resolution.split('x');
-    const area = (Number(w) || 0) * (Number(h) || 0);
+    if (best && bitrate < best.bitrate) continue;
+    const dimensions = parsed.pathname.match(/\/((\d+)x(\d+))\//);
+    const area = dimensions ? Number(dimensions[2]) * Number(dimensions[3]) : 0;
 
     // `!best` keeps a lone bitrate-0 variant: a GIF has only that one.
-    if (!best || bitrate > best.bitrate || (bitrate === best.bitrate && area > best.area)) {
-      best = { url: variant.url, bitrate, resolution, area };
+    if (!best || bitrate > best.bitrate || area > best.area) {
+      best = { url, bitrate, resolution: dimensions?.[1] ?? '', area };
     }
   }
 

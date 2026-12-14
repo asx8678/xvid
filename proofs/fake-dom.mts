@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
 const MATCHERS: Record<string, (el: FakeElement) => boolean> = {
+  '.xvd': (el) => el.classList.contains('xvd'),
   '[data-testid="tweet"]': (el) => el.attrs['data-testid'] === 'tweet',
   article: (el) => el.tagName === 'ARTICLE',
   '[aria-modal="true"]': (el) => el.attrs['aria-modal'] === 'true',
@@ -40,7 +41,22 @@ export class FakeElement {
   attrs: Record<string, string>;
   children: FakeElement[] = [];
   parentElement: FakeElement | null = null;
-  className = '';
+  private classes = new Set<string>();
+  get className() {
+    return [...this.classes].join(' ');
+  }
+  set className(value: string) {
+    this.classes = new Set(value.split(/\s+/).filter(Boolean));
+  }
+  classList = {
+    add: (...names: string[]) => {
+      for (const n of names) this.classes.add(n);
+    },
+    remove: (...names: string[]) => {
+      for (const n of names) this.classes.delete(n);
+    },
+    contains: (name: string) => this.classes.has(name),
+  };
   title = '';
   type = '';
   innerHTML = '';
@@ -52,6 +68,13 @@ export class FakeElement {
 
   get href(): string {
     return this.attrs.href ?? '';
+  }
+
+  contains(node: FakeElement): boolean {
+    for (let el: FakeElement | null = node; el; el = el.parentElement) {
+      if (el === this) return true;
+    }
+    return false;
   }
 
   get isConnected(): boolean {
@@ -125,7 +148,15 @@ const source = new vm.Script(readFileSync(new URL('../content.js', import.meta.u
 });
 
 // A fresh copy of the shipped content.js, its listeners and its private state.
-export function loadContentScript(options: { root?: FakeElement; pathname?: string } = {}) {
+export function loadContentScript(
+  options: {
+    root?: FakeElement;
+    pathname?: string;
+    runtime?: object;
+    setTimeout?: (fn: () => void) => number;
+    clearTimeout?: (id?: number) => void;
+  } = {}
+) {
   const listeners = new Map<string, (event: object) => void>();
   const location = { pathname: options.pathname ?? '' };
   const document = {
@@ -138,25 +169,38 @@ export function loadContentScript(options: { root?: FakeElement; pathname?: stri
     document,
     Element: FakeElement,
     location,
-    setTimeout: () => 0,
-    clearTimeout: () => {},
+    chrome: { runtime: options.runtime },
+    setTimeout: options.setTimeout ?? (() => 0),
+    clearTimeout: options.clearTimeout ?? (() => {}),
   });
   source.runInContext(context);
 
   const buttons: WeakSet<FakeElement> = vm.runInContext('buttons', context);
   const postButtons: WeakMap<FakeElement, FakeElement> = vm.runInContext('postButtons', context);
   let checks = 0;
-  // Rebind addButton inside the VM context so both V8 (Node) and JSC (Bun)
-  // route onActivity's calls through the counter.
-  context.__onAddButton = () => {
-    checks++;
-  };
+  let videoQueries = 0;
+  // Rebind inside the VM so both V8 (Node) and JSC (Bun) see the counters.
+  context.__onAddButton = () => checks++;
+  context.__onHasVideo = () => videoQueries++;
   vm.runInContext(
-    'const __origAddButton = addButton; addButton = (post) => { __onAddButton(); return __origAddButton(post); };',
+    `const __origAddButton = addButton, __origHasVideo = hasVideo;
+    addButton = (...args) => { __onAddButton(); return __origAddButton(...args); };
+    hasVideo = (...args) => { __onHasVideo(); return __origHasVideo(...args); };`,
     context
   );
 
   return {
+    idleLabel: vm.runInContext('IDLE_LABEL', context) as string,
+    click(target: FakeElement, altKey = false, isTrusted = true) {
+      listeners.get('click')!({
+        type: 'click',
+        target,
+        altKey,
+        isTrusted,
+        preventDefault() {},
+        stopImmediatePropagation() {},
+      });
+    },
     // Delivers one event as the page would; returns how many posts it checked.
     fire(type: string, target: FakeElement) {
       checks = 0;
@@ -167,6 +211,7 @@ export function loadContentScript(options: { root?: FakeElement; pathname?: stri
     setPathname: (pathname: string) => {
       location.pathname = pathname;
     },
+    videoQueries: () => videoQueries,
     lastPost: (): FakeElement | null => vm.runInContext('lastPost', context),
     isOurs: (el: FakeElement) => buttons.has(el),
     hasPostButton: (post: FakeElement) => postButtons.has(post),

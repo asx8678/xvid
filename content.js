@@ -1,10 +1,6 @@
-// Runs in the ISOLATED world (set in the manifest). Running in MAIN would
-// expose chrome.runtime to the host page. Button styling lives in content.css.
-//
-// Nothing runs while you browse: no MutationObserver, timers or page scans.
-// A video post gets its button when the pointer or keyboard focus enters it
-// or its video loads/starts playing, plus a one-time pass at document_idle;
-// the tweet ID is read when it's clicked.
+// Runs in the ISOLATED world (set in the manifest). Button styling is in content.css.
+// After one pass at document_idle, placement runs only on pointer/focus entry
+// or media events. Read the tweet ID only for a click and its reply.
 
 // --- X.com DOM selectors (fragile — first place to check when things break) --
 // One post: legacy X uses data-testid="tweet", the newer frontend uses <article>.
@@ -36,6 +32,10 @@ const SEL_VIDEO = 'video, [data-testid="videoPlayer"], [data-testid="videoCompon
 const IDLE_TITLE = 'Download video (Alt/Option-click for Save As)';
 const IDLE_LABEL = 'Download video. Alt or Option-click opens Save As.';
 const RESULT_MS = 3000;
+// Capture the whole numeric-looking token, not a valid prefix of a malformed ID.
+const STATUS_ID = /\/status(?:es)?\/(\d[^/?#]*)/;
+const REPLY_ID = /[?&]in_reply_to=(\d[^&#]*)/;
+const TWEET_ID_RE = /^\d{5,25}$/; // Same string contract as the worker.
 const buttons = new WeakSet(); // our buttons (page elements can't forge membership)
 const postButtons = new WeakMap(); // last button injected for a post/modal
 const resetTimers = new WeakMap();
@@ -75,13 +75,20 @@ function hasVideo(post, isTweet) {
 // The post's own permalink (timestamp, reply, and analytics links first); a
 // nested quote's or video-attribution link belongs elsewhere.
 function getTweetId(post) {
+  // Validate the winner, not each candidate. An invalid numeric ID must not
+  // redirect the download to a lower-priority link or to the page URL.
+  const id = findTweetIdCandidate(post);
+  return TWEET_ID_RE.test(id) ? id : null;
+}
+
+function findTweetIdCandidate(post) {
   if (!post) return null;
   const isTweet = post.matches(SEL_TWEET);
   const candidates = [
-    [SEL_TIMED_LINK, /\/status(?:es)?\/(\d+)/],
-    [SEL_REPLY_LINK, /[?&]in_reply_to=(\d+)/],
-    [SEL_ANALYTICS_LINK, /\/status(?:es)?\/(\d+)/],
-    [SEL_TWEET_LINK, /\/status(?:es)?\/(\d+)/],
+    [SEL_TIMED_LINK, STATUS_ID],
+    [SEL_REPLY_LINK, REPLY_ID],
+    [SEL_ANALYTICS_LINK, STATUS_ID],
+    [SEL_TWEET_LINK, STATUS_ID],
   ];
   for (const [selector, pattern] of candidates) {
     for (const link of post.querySelectorAll(selector)) {
@@ -96,28 +103,25 @@ function getTweetId(post) {
     !isTweet ||
     (!post.parentElement?.closest(SEL_TWEET) && document.querySelectorAll(SEL_TWEET).length === 1)
   ) {
-    return location.pathname.match(/\/status(?:es)?\/(\d+)/)?.[1] ?? null;
+    return location.pathname.match(STATUS_ID)?.[1] ?? null;
   }
   return null;
 }
 
 // The post's own reply/repost/like bar, never a nested quote's (or, for a
 // modal, never a nested tweet's).
-function findActionBar(post, isTweet = post.matches(SEL_TWEET)) {
+function findActionBar(post, isTweet) {
   const groups = post.querySelectorAll(SEL_GROUP);
   let fallback = null;
   for (let index = groups.length - 1; index >= 0; index--) {
     const group = groups[index];
     if (!isOwned(group, post, isTweet)) continue;
     fallback ??= group;
-    const hasMarker = [...group.querySelectorAll(SEL_ACTION_MARKER)].some((marker) =>
-      isOwned(marker, post, isTweet)
-    );
-    if (
-      (group.children.length >= 4 && group.querySelectorAll(SEL_ACTION).length >= 4) ||
-      hasMarker
-    ) {
+    if (group.children.length >= 4 && group.querySelectorAll(SEL_ACTION).length >= 4) {
       return group;
+    }
+    for (const marker of group.querySelectorAll(SEL_ACTION_MARKER)) {
+      if (isOwned(marker, post, isTweet)) return group;
     }
   }
   if (fallback) return fallback;
@@ -128,20 +132,20 @@ function findActionBar(post, isTweet = post.matches(SEL_TWEET)) {
     const marker = markers[index];
     if (!isOwned(marker, post, isTweet)) continue;
     for (let el = marker.parentElement; el && el !== post; el = el.parentElement) {
-      const actions = [...el.querySelectorAll(SEL_ACTION)].filter((action) =>
-        isOwned(action, post, isTweet)
-      );
-      if (actions.length >= 3) return el;
+      let ownedActions = 0;
+      for (const action of el.querySelectorAll(SEL_ACTION)) {
+        if (isOwned(action, post, isTweet) && ++ownedActions === 3) return el;
+      }
     }
     break;
   }
   return null;
 }
 
-function addButton(post) {
+function addButton(post, knownVideo) {
   const isTweet = post.matches(SEL_TWEET);
   const prev = postButtons.get(post);
-  if (!hasVideo(post, isTweet)) {
+  if (!knownVideo && !hasVideo(post, isTweet)) {
     if (prev) {
       clearTimeout(resetTimers.get(prev));
       if (prev.isConnected) prev.remove();
@@ -152,8 +156,10 @@ function addButton(post) {
   const bar = findActionBar(post, isTweet);
   if (!bar) return;
 
-  if (prev && prev.parentElement === bar) return;
-  if ([...bar.children].some((child) => buttons.has(child))) return;
+  if (prev?.parentElement === bar) return;
+  for (const child of bar.children) {
+    if (buttons.has(child)) return;
+  }
   if (prev) {
     bar.appendChild(prev);
     return;
@@ -170,29 +176,38 @@ function addButton(post) {
   bar.appendChild(btn);
 }
 
-// Retry within the same post if X detached its button on a bar redraw.
-function needsRetry(post) {
-  const prev = postButtons.get(post);
-  return Boolean(prev && !prev.isConnected);
-}
-
-function onActivity(event) {
-  const post = findContainer(event.target);
-  // Pointer and focus moves inside one post fire many events; its first entry
-  // is enough unless the post's button was dropped by a bar redraw. A video
-  // loading/playing checks only its own post and leaves lastPost alone, so X
-  // replaying short videos never causes extra checks.
-  const mediaEvent = event.type === 'play' || event.type === 'loadedmetadata';
-  if (!mediaEvent) {
-    if (post === lastPost && (!post || !needsRetry(post))) return;
-    lastPost = post;
+// A quote's video also qualifies each post quoting it. Only startup passes a
+// visited set, so later activity can discover a new or better action bar.
+function placeButtons(post, media, visited) {
+  for (let p = post; p; p = p.parentElement?.closest(SEL_TWEET)) {
+    if (visited?.has(p)) break;
+    visited?.add(p);
+    // hasVideo looks at descendants, not at the container itself.
+    addButton(p, media !== null && media !== p);
   }
-  // Outer posts too: a quoted video also gives the post quoting it a button.
-  for (let p = post; p; p = p.parentElement?.closest(SEL_TWEET)) addButton(p);
 }
 
-// busy → ok/part/err → idle. Clicks are ignored while busy, so a reply always
-// belongs to the current attempt. part: some of several videos were saved.
+function onActivity({ target, type }) {
+  // A video can mount after entry. Only use this earlier signal for a missing
+  // button in the active post; metadata/play still handle late bars and redraws.
+  if (type === 'loadstart') {
+    if (!lastPost || postButtons.get(lastPost)?.isConnected) return;
+    if (target.tagName !== 'VIDEO' || !lastPost.contains(target)) return;
+  }
+
+  const post = findContainer(target);
+  if (type !== 'pointerover' && type !== 'focusin') {
+    // Known video needs no eligibility query, but still recheck the bar.
+    if (post) placeButtons(post, target.matches(SEL_VIDEO) ? target : null);
+    return;
+  }
+  // Ignore moves within one post unless its button was detached by a redraw.
+  if (post === lastPost && postButtons.get(post)?.isConnected !== false) return;
+  lastPost = post;
+  placeButtons(post, null);
+}
+
+// busy → ok/part/err → idle. A reply for a recycled post goes straight to idle.
 function setState(btn, state, title) {
   clearTimeout(resetTimers.get(btn));
   btn.classList.remove('xvd--busy', 'xvd--ok', 'xvd--part', 'xvd--err');
@@ -218,7 +233,7 @@ function onClick(event) {
   if (btn.classList.contains('xvd--busy')) return;
 
   // Read now, so reused post markup can never send a stale ID.
-  const id = getTweetId(btn.closest(SEL_TWEET) || btn.closest(SEL_MODAL));
+  const id = getTweetId(findContainer(btn));
   if (!id) {
     setState(btn, 'err', 'Could not find the post link');
     return;
@@ -229,13 +244,19 @@ function onClick(event) {
   try {
     chrome.runtime.sendMessage({ action: 'download', id, saveAs }, (response) => {
       const error = chrome.runtime.lastError; // reading it also silences Chrome's warning
+      // X can reuse the same element for another post during a download.
+      // Even a detached button may be reattached, so always release busy.
+      if (!btn.isConnected || getTweetId(findContainer(btn)) !== id) {
+        setState(btn, '', IDLE_TITLE);
+        return;
+      }
       if (!error && response?.ok) {
         setState(btn, 'ok', saveAs ? 'Save As opened' : 'Download started');
       } else {
-        // Red only when nothing was saved; amber when some videos were.
+        // Amber only when the worker confirmed some downloads started.
         setState(
           btn,
-          !error && response?.saved > 0 ? 'part' : 'err',
+          !error && response?.started > 0 ? 'part' : 'err',
           response?.err || error?.message || 'Download failed'
         );
       }
@@ -247,12 +268,13 @@ function onClick(event) {
 }
 
 document.addEventListener('click', onClick, true);
-for (const type of ['pointerover', 'focusin', 'play', 'loadedmetadata']) {
-  // Capture phase: 'play' and 'loadedmetadata' don't bubble, but capturing
-  // listeners still see them.
+// Media events don't bubble, so listen in the capture phase.
+for (const type of ['pointerover', 'focusin', 'loadstart', 'play', 'loadedmetadata']) {
   document.addEventListener(type, onActivity, { capture: true, passive: true });
 }
-for (const media of document.querySelectorAll(SEL_VIDEO)) {
-  const post = findContainer(media);
-  for (let p = post; p; p = p.parentElement?.closest(SEL_TWEET)) addButton(p);
+{
+  const visited = new Set();
+  for (const media of document.querySelectorAll(SEL_VIDEO)) {
+    placeButtons(findContainer(media), media, visited);
+  }
 }

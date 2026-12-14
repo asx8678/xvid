@@ -1,12 +1,13 @@
 // bestMp4Variant() selection and security filtering, proven with gdp-wired, and
 // the shipped background.js held to the rule on random variant lists.
-import { readFileSync } from 'node:fs';
-import vm from 'node:vm';
+import assert from 'node:assert/strict';
+import { loadBackground } from './worker.mts';
 import { bool, fun, nat, no, proveDecision, proveSteps, rule, same, when } from 'gdp-wired';
 
 type Variant = {
   noFirstKeep?: boolean; // omits `!best`, breaking lone bitrate-0 GIF variants
   noAreaTiebreak?: boolean; // omits `area > best.area`, breaking bitrate-less video.variants
+  replaceTie?: boolean; // last equal quality wins instead of first
   noHostCheck?: boolean; // accepts non-https or non-twimg.com URLs
 };
 
@@ -19,6 +20,8 @@ function variantSelection(name: string, v: Variant = {}) {
       area: nat,
     })
     .state({
+      seen: 0,
+      winner: 0, // one-based position; 0 means no winner
       hasBest: bool.from(false),
       bestBitrate: 0,
       bestArea: 0,
@@ -43,7 +46,9 @@ function variantSelection(name: string, v: Variant = {}) {
         const safe = isMp4.and(httpsTwimg);
         const accepted = v.noHostCheck ? isMp4 : safe;
         const beatsBitrate = bitrate.gt(bestBitrate);
-        const beatsArea = v.noAreaTiebreak ? no : bitrate.eq(bestBitrate).and(area.gt(bestArea));
+        const beatsArea = v.noAreaTiebreak
+          ? no
+          : bitrate.eq(bestBitrate).and(v.replaceTie ? area.atLeast(bestArea) : area.gt(bestArea));
         const firstPick = v.noFirstKeep ? no : hasBest.not();
         const takes = accepted.and(firstPick.or(beatsBitrate, beatsArea));
         const raisesMax = safe.and(anyValid.not().or(bitrate.gt(maxBitrate)));
@@ -52,6 +57,8 @@ function variantSelection(name: string, v: Variant = {}) {
       }
     )
     .step((s) => ({
+      seen: s.seen.plus(1),
+      winner: when(s.takes, s.seen.plus(1), s.winner),
       hasBest: s.hasBest.or(s.takes),
       bestBitrate: when(s.takes, s.bitrate, s.bestBitrate),
       bestArea: when(s.takes, s.area, s.bestArea),
@@ -69,6 +76,7 @@ const NAMES = {
   bestBitrate: 'selected variant always has the highest bitrate among valid MP4s',
   bestArea: 'among equal-bitrate valid MP4s, the highest-resolution variant wins',
   monotone: 'selected quality never degrades as more variants are inspected',
+  identity: 'only the first eligible or strictly better candidate changes the winning position',
 };
 
 function lawsOf(r: ReturnType<typeof variantSelection>) {
@@ -90,6 +98,18 @@ function lawsOf(r: ReturnType<typeof variantSelection>) {
     bestArea: r.law(NAMES.bestArea, ({ hasBest, bestArea, maxAreaAtMax }) =>
       hasBest.implies(bestArea.eq(maxAreaAtMax))
     ),
+    position: r.law('the winning position is inside the prefix iff an MP4 was selected', (s) =>
+      s.winner.atMost(s.seen).and(same(s.hasBest, s.winner.gt(0)))
+    ),
+    identity: r.stepLaw(NAMES.identity, (s, a) => {
+      const better = s.isMp4.and(
+        s.httpsTwimg,
+        s.hasBest
+          .not()
+          .or(s.bitrate.gt(s.bestBitrate), s.bitrate.eq(s.bestBitrate).and(s.area.gt(s.bestArea)))
+      );
+      return a.seen.eq(s.seen.plus(1)).and(a.winner.eq(when(better, a.seen, s.winner)));
+    }),
     monotone: r.stepLaw(
       NAMES.monotone,
       ({ bestBitrate, bestArea }, a) =>
@@ -122,19 +142,11 @@ const pickTwo = fun('pickTwo')
     };
   });
 
-const bgSource = new vm.Script(readFileSync(new URL('../background.js', import.meta.url), 'utf8'), {
-  filename: 'background.js',
-});
-
 function loadBestMp4Variant() {
-  const ctx = vm.createContext({
-    chrome: { runtime: { onMessage: { addListener: () => {} } }, downloads: {} },
-    URL,
-  });
-  bgSource.runInContext(ctx);
-  return ctx.bestMp4Variant as (media: {
-    video_info: { variants: Array<{ content_type: string; url: string; bitrate?: unknown }> };
-  }) => { url: string; bitrate: number; resolution: string; area: number } | null;
+  const ctx = loadBackground(async () => assert.fail('unexpected fetch'));
+  return ctx.bestMp4Variant as (
+    variants: Array<{ content_type: string; url: string; bitrate?: unknown }>
+  ) => { url: string; bitrate: number; resolution: string; area: number } | null;
 }
 
 const RESOLUTIONS: Array<[string, number]> = [
@@ -160,7 +172,7 @@ function shippedVariants() {
         ? ['https://video.twimg.com', 'https://twimg.com']
         : ['http://video.twimg.com', 'https://evil-twimg.com', 'https://twimg.com.evil.com'];
       const host = hosts[(seen.length + req.bitrate) % hosts.length];
-      const url = `${host}/ext_tw_video/1/vid${pathRes}clip.mp4`;
+      const url = `${host}/ext_tw_video/1/vid${pathRes}clip-${seen.length}.mp4`;
       const mp4Types = ['video/mp4', 'video/mp4; codecs="avc1.640028"', 'VIDEO/MP4'];
       const badTypes = ['application/x-mpegURL', 'video/mp42', 'video/webm'];
       const content_type = req.isMp4
@@ -187,7 +199,7 @@ function shippedVariants() {
       }
     },
     state() {
-      const best = bestMp4Variant({ video_info: { variants: seen } });
+      const best = bestMp4Variant(seen);
       const bestSafe = !best
         ? true
         : (() => {
@@ -195,6 +207,8 @@ function shippedVariants() {
             return p.protocol === 'https:' && /(^|\.)twimg\.com$/i.test(p.hostname);
           })();
       return {
+        seen: seen.length,
+        winner: best ? seen.findIndex((v) => v.url === best.url) + 1 : 0,
         hasBest: Boolean(best),
         bestBitrate: best?.bitrate ?? 0,
         bestArea: best?.area ?? 0,
@@ -206,6 +220,35 @@ function shippedVariants() {
     },
   };
 }
+
+// Parsing is a JavaScript boundary, not part of the abstract eligibility proof.
+const select = loadBestMp4Variant();
+for (const [content_type, typeOK] of [
+  ['video/mp4', true],
+  [' VIDEO/MP4 ; codecs=avc1 ', true],
+  ['video/mp42', false],
+  ['video/mp4x;', false],
+  ['video/webm', false],
+] as const) {
+  for (const [origin, urlOK] of [
+    ['https://twimg.com', true],
+    ['https://A.B.twimg.com', true],
+    ['http://video.twimg.com', false],
+    ['https://nottwimg.com', false],
+    ['https://twimg.com.example.org', false],
+    ['not a URL', false],
+  ] as const) {
+    const url = `${origin}/320x180/first.mp4`;
+    assert.equal(
+      select([
+        { content_type, url },
+        { content_type, url: `${origin}/320x180/second.mp4` },
+      ])?.url,
+      typeOK && urlOK ? url : undefined
+    );
+  }
+}
+console.log('ok   MIME/URL parsing and first URL on exact ties');
 
 const failures: string[] = [];
 const report = (label: string, ok: boolean, detail = '') => {
@@ -223,11 +266,20 @@ const refuted = (label: string, verdict: any, law: string) =>
 
 const shipped = variantSelection('bestMp4Variant');
 const L = lawsOf(shipped);
-const laws = [L.zeroWhenEmpty, L.onlySafe, L.complete, L.sound, L.bestBitrate, L.bestArea];
+const laws = [
+  L.zeroWhenEmpty,
+  L.onlySafe,
+  L.complete,
+  L.sound,
+  L.bestBitrate,
+  L.bestArea,
+  L.position,
+];
+const steps = [L.monotone, L.identity];
 
 proven(
-  'proven: bestMp4Variant (https twimg MP4 only, GIF completeness, optimal bitrate & resolution, monotone)',
-  proveSteps(shipped, laws, [L.monotone], { search: false })
+  'proven: bestMp4Variant (https twimg MP4 only, GIF completeness, optimal bitrate & resolution, monotone, stable identity)',
+  proveSteps(shipped, laws, steps, { search: false })
 );
 proven(
   'proven: bestMp4Variant max (bitrate, area) is independent of variant order',
@@ -246,7 +298,7 @@ proven(
     )
   )
 );
-const cross = shipped.crossCheck(laws, [L.monotone]);
+const cross = shipped.crossCheck(laws, steps);
 report(`variant laws replay as stated (${cross.checked} checks)`, !cross.failure, cross.failure);
 
 const harness = { current: shippedVariants() };
@@ -282,12 +334,13 @@ const conform = shipped.compare(
   } as any
 );
 report(
-  `shipped background.js bestMp4Variant matches the rule (${conform.checked} fields compared)`,
+  `shipped background.js bestMp4Variant matches the rule (${conform.checked} steps compared)`,
   !conform.failure,
   conform.failure
 );
 
 const broken: [string, Variant, (l: ReturnType<typeof lawsOf>) => [any[], any[]], string][] = [
+  ['last exact tie wins', { replaceTie: true }, (l) => [[], [l.identity]], NAMES.identity],
   ['without !best (drops GIFs)', { noFirstKeep: true }, (l) => [[l.complete], []], NAMES.complete],
   [
     'without area tiebreaker',

@@ -1,0 +1,68 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>xHelper selector fixtures</title>
+<!-- Open this file directly in Chromium. No extension, external resources or live account. -->
+<article id="outer">
+  <article>
+    <a href="/quote/status/11111"><time>nested</time></a>
+  </article>
+  <a href="/attribution/status/22222/video/1">other</a>
+  <a href="/own/statuses/33333/analytics">views</a>
+  <a href="/compose?x=1&amp;in_reply_to=44444">reply</a>
+  <a href="/own/status/bad"><time>bad parse</time></a>
+  <a href="/own/statuses/00055"
+    ><span><time>timestamp</time></span></a
+  >
+  <div data-testid="videoPlayer"></div>
+  <div role="group"><button data-testid="like">like</button></div>
+</article>
+<div role="dialog" id="modal">
+  <article>
+    <a href="/sidebar/status/11111"><time>sidebar</time></a>
+  </article>
+  <div aria-modal="true">
+    <a href="/nested/status/22222"><time>nested</time></a>
+  </div>
+  <a href="/own/status/66666/photo/1">modal media</a>
+  <video></video>
+  <div role="group"><button data-testid="reply">reply</button></div>
+</div>
+<output>Not run</output>
+<script src="../content.js"></script>
+<script>
+  const result = document.querySelector('output');
+  try {
+    const post = document.querySelector('#outer');
+    const dialog = document.querySelector('#modal');
+    for (const target of [post, dialog]) {
+      if (target.querySelectorAll(':scope > [role="group"] > button.xvd').length !== 1)
+        throw new Error('Missing or duplicated button on ' + target.id);
+    }
+    function check(target, id) {
+      const actual = getTweetId(target);
+      if (actual !== id) throw new Error(`${target.id}: expected ${id}, got ${actual}`);
+    }
+    const invalid = document.createElement('a');
+    invalid.appendChild(document.createElement('time'));
+    post.prepend(invalid);
+    for (const bad of ['1234', '9'.repeat(26), '12345extra']) {
+      invalid.href = `/alice/status/${bad}`;
+      check(post, null);
+    }
+    invalid.remove();
+    check(dialog, '66666');
+    dialog.querySelector(':scope > a').remove();
+    check(dialog, null);
+    for (const id of ['00055', '44444', '33333', '22222']) {
+      check(post, id);
+      Array.from(post.querySelectorAll(':scope > a'))
+        .find((a) => a.href.includes(id))
+        .remove();
+    }
+    check(post, null);
+    result.textContent = 'PASS: placement, ownership and link priority';
+  } catch (error) {
+    result.textContent = 'FAIL: ' + error;
+    throw error;
+  }
+</script>

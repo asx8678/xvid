@@ -1,5 +1,21 @@
 # Changelog
 
+## 4.0.9
+
+- **Suppress stale feedback.** When a worker reply arrives, the button returns
+  to idle if detached or if its post ID changed or disappeared. A redraw of
+  the same post still shows the result. No new checks run while browsing.
+- **Validate post IDs consistently.** The click handler and worker accept
+  5–25 digits as a string. An invalid numeric link winner cannot redirect the
+  download to another link or the page URL.
+- **Separate media selection from network handling.** Keep the selected post's
+  media and filename fields together. Only absence of video permits fallback.
+- **Report started downloads.** The worker sends one asynchronous reply per
+  download request with the number Chrome accepted. Partial results no longer
+  imply that the files finished downloading.
+- **Proofs and regressions.** Cover request identity, link and media precedence,
+  filtering and ordering, exact MP4 ties, and the click-to-worker round trip.
+
 ## 4.0.8
 
 - **Preserve button state across bar redraws.** `addButton()` now re-attaches

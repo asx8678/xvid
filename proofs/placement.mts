@@ -9,12 +9,14 @@
 // did, so the work law can compare content.js's checks against it.
 import { bool, max, nat, no, oneOf, proveSteps, rule, when } from 'gdp-wired';
 import { FakeElement, loadContentScript } from './fake-dom.mts';
+import { measurePlacement } from './placement-work.mts';
 
 const EVENTS = [
   'pointer',
   'focus',
   'play',
   'meta',
+  'loadstart',
   'mountO',
   'unmountO',
   'mountQ',
@@ -30,9 +32,11 @@ const [NO_BAR, FALLBACK, REAL] = [0, 1, 2];
 type Variant = {
   noDupCheck?: boolean; // addButton without its "bar already has our button" check
   noDedupe?: boolean; // onActivity without its `post === lastPost` check
-  playMovesLast?: boolean; // a play/loadedmetadata event updates lastPost too
+  rescanKnownVideo?: boolean; // a video event also queries for video eligibility
+  skipLate?: boolean; // a late video waits for metadata even in the active post
+  playMovesLast?: boolean; // a media event updates lastPost too
   noOuterPosts?: boolean; // only the post itself gets a button, not the post quoting it
-  noReconnectCheck?: boolean; // onActivity skips needsRetry when staying in the same post
+  noReconnectCheck?: boolean; // ignore detached buttons when staying in the same post
   noRecycleClear?: boolean; // addButton skips deleting postButtons/button when video disappears
   barCanSwitch?: boolean; // X shows a fallback group first and the real row later
 };
@@ -54,30 +58,39 @@ function placement(name: string, v: Variant = {}) {
         oHad: bool.from(false),
         qHad: bool.from(false),
         scans: 0,
+        videoQueries: 0,
         prev: 0,
         entries: 0,
         plays: 0,
         lost: 0,
       })
-      // play and loadedmetadata come from a mounted video.
+      // Media events come from a mounted video.
       .assume(({ ev, t, oVid, qVid }) =>
         t.atMost(4).and(
           ev
             .is('play')
-            .or(ev.is('meta'))
+            .or(ev.is('meta'), ev.is('loadstart'))
             .implies(t.eq(1).implies(oVid).and(t.eq(2).implies(qVid)))
         )
       )
       .flags(({ ev, t, last, oVid, qVid, oBar, qBar, oF, oR, qF, qR, oHad, qHad }) => {
         const isNP = ev.is('pointer').or(ev.is('focus'));
-        const isPlay = ev.is('play').or(ev.is('meta'));
+        const isPlay = ev.is('play').or(ev.is('meta'), ev.is('loadstart'));
+        // Q is inside O. The unrelated posts have no action bars in this model.
+        const activeMissing = last
+          .eq(1)
+          .and(t.eq(1).or(t.eq(2)), oF.plus(oR).eq(0))
+          .or(last.eq(2).and(t.eq(2), qF.plus(qR).eq(0)), last.eq(t).and(t.atLeast(3)));
+        const lateVideo = ev.is('loadstart').and(activeMissing);
         const oDetached = oHad.and(oF.plus(oR).eq(0));
         const qDetached = qHad.and(qF.plus(qR).eq(0));
         const retry = v.noReconnectCheck
           ? t.lt(0)
           : t.eq(1).and(oDetached).or(t.eq(2).and(qDetached));
         const moved = v.noDedupe ? isNP : isNP.and(t.eq(last).not().or(retry));
-        const scanning = moved.or(isPlay).and(t.atLeast(1));
+        const scanning = moved
+          .or(ev.is('play'), ev.is('meta'), v.skipLate ? no : lateVideo)
+          .and(t.atLeast(1));
         const scanO = scanning.and(v.noOuterPosts ? t.eq(1) : t.eq(1).or(t.eq(2)));
         const scanQ = scanning.and(t.eq(2));
         const clearO = scanO.and(oVid.not(), qVid.not());
@@ -88,6 +101,7 @@ function placement(name: string, v: Variant = {}) {
         return {
           isNP,
           isPlay,
+          lateVideo,
           oDetached,
           qDetached,
           scanning,
@@ -125,6 +139,7 @@ function placement(name: string, v: Variant = {}) {
           );
         const realCount = (n: typeof s.oR, addR: typeof isNP, drop: typeof isNP) =>
           when(drop, 0, n.plus(when(addR, 1, 0)));
+        const checkVideo = v.rescanKnownVideo ? scanning : scanning.and(isNP);
         return {
           last: when(v.playMovesLast ? isNP.or(isPlay) : isNP, t, s.last),
           oVid: when(ev.is('unmountO'), no, s.oVid.or(ev.is('mountO'))),
@@ -138,6 +153,9 @@ function placement(name: string, v: Variant = {}) {
           oHad: when(v.noRecycleClear ? no : s.clearO, no, s.oHad.or(s.addO)),
           qHad: s.qHad.or(s.addQ),
           scans: s.scans.plus(when(scanning, 1, 0)),
+          videoQueries: s.videoQueries.plus(
+            when(checkVideo, v.noOuterPosts ? 1 : when(t.eq(2), 2, 1), 0)
+          ),
           prev: when(isNP, t, s.prev),
           entries: s.entries.plus(when(isNP.and(t.eq(s.prev).not(), t.atLeast(1)), 1, 0)),
           plays: s.plays.plus(when(isPlay.and(t.atLeast(1)), 1, 0)),
@@ -154,6 +172,8 @@ const NAMES = {
     'entering a post or playing/loading its video leaves a button on it and on the post quoting it',
   restore: 'a pointer or focus event restores a button dropped by a bar redraw',
   recycle: 'scanning a recycled post without videos removes any stale button and clears retries',
+  knownVideo: 'a video event does not query to rediscover video eligibility',
+  late: 'a video starting to load restores a missing button in the active post',
   gap: 'any pointer or focus move in a video post leaves it a button',
 };
 
@@ -233,7 +253,22 @@ function lawsOf(r: ReturnType<typeof placement>) {
       (_e, a) => a.oF.plus(a.oR).eq(0).and(a.oHad.not()),
       ({ clearO }) => clearO
     ),
-    // A known gap, kept refuted on purpose.
+    knownVideo: r.stepLaw(
+      NAMES.knownVideo,
+      ({ videoQueries }, a) => a.videoQueries.eq(videoQueries),
+      ({ isPlay }) => isPlay
+    ),
+    late: r.stepLaw(
+      NAMES.late,
+      ({ last }, a) =>
+        last
+          .eq(1)
+          .implies(showsO(a))
+          .and(last.eq(2).implies(showsQ(a))),
+      ({ lateVideo }) => lateVideo
+    ),
+    // A silent DOM change without a media event is not observable from an
+    // unrelated pointer move unless we scan on every move. Keep this refuted.
     gap: r.stepLaw(
       NAMES.gap,
       (_e, a) => showsO(a),
@@ -286,9 +321,9 @@ function shippedPage(options: { barCanSwitch?: boolean } = {}) {
       if (ev === 'pointer' || ev === 'focus') {
         const type = ev === 'pointer' ? 'pointerover' : 'focusin';
         if (script.fire(type, pointerTarget(post, real))) scans++;
-      } else if (ev === 'play' || ev === 'meta') {
+      } else if (ev === 'play' || ev === 'meta' || ev === 'loadstart') {
         mount(post); // the rule assumes O and Q already have theirs
-        const type = ev === 'play' ? 'play' : 'loadedmetadata';
+        const type = ev === 'meta' ? 'loadedmetadata' : ev;
         if (script.fire(type, videos.get(post)!)) scans++;
       } else if (ev === 'mountO' || ev === 'mountQ') {
         mount(ev === 'mountO' ? o : q);
@@ -362,6 +397,7 @@ function shippedPage(options: { barCanSwitch?: boolean } = {}) {
         qR: qs.realRow,
         oHad: script.hasPostButton(o),
         qHad: script.hasPostButton(q),
+        videoQueries: script.videoQueries(),
         scans,
         lost,
       };
@@ -379,7 +415,7 @@ const runOf = (verdict: any, events: readonly string[] = EVENTS) =>
     .map((s: any) => {
       const ev = typeof s.ev === 'number' ? events[s.ev] : s.ev;
       if (ev.startsWith('bar') && 'real' in s) return `${ev}(${s.real ? 'real' : 'fallback'})`;
-      return ['pointer', 'focus', 'play', 'meta'].includes(ev) ? `${ev}@${s.t}` : ev;
+      return ['pointer', 'focus', 'play', 'meta', 'loadstart'].includes(ev) ? `${ev}@${s.t}` : ev;
     })
     .join(' → ');
 const proven = (label: string, verdict: any) =>
@@ -405,11 +441,12 @@ const laws = [
   L.work,
 ];
 
+const steps = [L.entry, L.restore, L.recycle, L.knownVideo, L.late];
 proven(
-  `proven: ${NAMES.onePerPost}; ${NAMES.work}; ${NAMES.entry}; ${NAMES.restore}; ${NAMES.recycle}`,
-  proveSteps(shipped, laws, [L.entry, L.restore, L.recycle], { search: false })
+  `proven: ${NAMES.onePerPost}; ${NAMES.work}; ${NAMES.entry}; ${NAMES.restore}; ${NAMES.recycle}; ${NAMES.knownVideo}; ${NAMES.late}`,
+  proveSteps(shipped, laws, steps, { search: false })
 );
-const cross = shipped.crossCheck(laws, [L.entry, L.restore, L.recycle]);
+const cross = shipped.crossCheck(laws, steps);
 report(`laws replay as stated (${cross.checked} checks)`, !cross.failure, cross.failure);
 
 // content.js itself, on random runs and on the runs that matter.
@@ -438,6 +475,8 @@ const conform = shipped.compare(
       { ev: 'pointer', t: 1, real: false },
       { ev: 'mountO', t: 0, real: false },
       { ev: 'pointer', t: 1, real: false },
+      { ev: 'loadstart', t: 1, real: false },
+      { ev: 'loadstart', t: 1, real: false },
       { ev: 'barQ', t: 0, real: false },
       { ev: 'mountQ', t: 0, real: false },
       { ev: 'pointer', t: 2, real: false },
@@ -454,13 +493,12 @@ const conform = shipped.compare(
   } as any
 );
 report(
-  `shipped content.js matches the rule (${conform.checked} fields compared)`,
+  `shipped content.js matches the rule (${conform.checked} steps compared)`,
   !conform.failure,
   conform.failure
 );
 
-// The known gap: a video mounted, or a bar redrawn, after the pointer entered.
-// The next play, re-entry, or move on the post after a dropped button adds it.
+// A silent mount can still wait for a media event or re-entry.
 refuted(`known gap: ${NAMES.gap}`, proveSteps(shipped, [], [L.gap]), NAMES.gap);
 
 // Even if findActionBar switches from a fallback group to the real row,
@@ -518,7 +556,7 @@ const switchConform = switching.compare(
   } as any
 );
 report(
-  `shipped content.js matches the bar-switching rule (${switchConform.checked} fields compared)`,
+  `shipped content.js matches the bar-switching rule (${switchConform.checked} steps compared)`,
   !switchConform.failure,
   switchConform.failure
 );
@@ -680,6 +718,25 @@ function runDomRegressions() {
 
 runDomRegressions();
 
+const work = measurePlacement();
+for (const [fixture, limit] of Object.entries({
+  startup: 3,
+  moves: 0,
+  alreadyPlaced: 0,
+  lateMount: 3,
+  playback: 8,
+  redraw: 2,
+  quoteStartup: 5,
+  quotePlay: 4,
+  modal: 7,
+}) as [keyof typeof work, number][]) {
+  report(
+    `selector budget: ${fixture}`,
+    work[fixture].queries <= limit,
+    `${work[fixture].queries} / ${limit} queries`
+  );
+}
+
 // Modal isolation rule: a modal M (t=1) with a nested tweet T (t=2) inside it.
 // Proves reply composers ignore nested tweet videos, sidebar tweets ignore
 // lightbox videos, and non-video modals incur no repeated scans.
@@ -688,6 +745,7 @@ const MODAL_EVENTS = [
   'focus',
   'play',
   'meta',
+  'loadstart',
   'mountM',
   'mountT',
   'barM',
@@ -719,18 +777,24 @@ function modalPlacement(name: string, v: { modalLeaksTweetVideo?: boolean } = {}
       t.atMost(2).and(
         ev
           .is('play')
-          .or(ev.is('meta'))
+          .or(ev.is('meta'), ev.is('loadstart'))
           .implies(t.eq(1).implies(mVid).and(t.eq(2).implies(tVid)))
       )
     )
     .flags(({ ev, t, last, mVid, tVid, mBar, tBar, mBtn, tBtn, mHad, tHad }) => {
       const isNP = ev.is('pointer').or(ev.is('focus'));
-      const isMedia = ev.is('play').or(ev.is('meta'));
+      const isMedia = ev.is('play').or(ev.is('meta'), ev.is('loadstart'));
+      const activeMissing = last
+        .eq(1)
+        .and(mBtn.eq(0))
+        .or(last.eq(2).and(t.eq(2), tBtn.eq(0)));
       const mDet = mHad.and(mBtn.eq(0));
       const tDet = tHad.and(tBtn.eq(0));
       const retry = t.eq(1).and(mDet).or(t.eq(2).and(tDet));
       const moved = isNP.and(t.eq(last).not().or(retry));
-      const scanning = moved.or(isMedia).and(t.atLeast(1));
+      const scanning = moved
+        .or(ev.is('play'), ev.is('meta'), ev.is('loadstart').and(activeMissing))
+        .and(t.atLeast(1));
       const mHasVid = v.modalLeaksTweetVideo ? mVid.or(tVid) : mVid;
       const addM = scanning.and(t.eq(1), mHasVid, mBar, mBtn.eq(0));
       const addT = scanning.and(t.eq(2), tVid, tBar, tBtn.eq(0));
@@ -830,8 +894,8 @@ function shippedModalPage() {
       if (ev === 'pointer' || ev === 'focus') {
         const type = ev === 'pointer' ? 'pointerover' : 'focusin';
         if (script.fire(type, targets[t])) scans++;
-      } else if (ev === 'play' || ev === 'meta') {
-        const type = ev === 'play' ? 'play' : 'loadedmetadata';
+      } else if (ev === 'play' || ev === 'meta' || ev === 'loadstart') {
+        const type = ev === 'meta' ? 'loadedmetadata' : ev;
         const vid =
           t === 1 ? mVid! : t === 2 ? tVid! : outside.appendChild(new FakeElement('video'));
         if (script.fire(type, vid)) scans++;
@@ -915,7 +979,7 @@ const mConform = modalRule.compare(
   } as any
 );
 report(
-  `shipped content.js matches modal isolation rule (${mConform.checked} fields compared)`,
+  `shipped content.js matches modal isolation rule (${mConform.checked} steps compared)`,
   !mConform.failure,
   mConform.failure
 );
@@ -938,6 +1002,13 @@ const broken: [string, Variant, (l: ReturnType<typeof lawsOf>) => [any[], any[]]
     NAMES.onePerPost,
   ],
   ['without the lastPost check', { noDedupe: true }, (l) => [[l.work], []], NAMES.work],
+  [
+    'with redundant video queries',
+    { rescanKnownVideo: true },
+    (l) => [[], [l.knownVideo]],
+    NAMES.knownVideo,
+  ],
+  ['without late-video recovery', { skipLate: true }, (l) => [[], [l.late]], NAMES.late],
   ['with play moving lastPost', { playMovesLast: true }, (l) => [[l.work], []], NAMES.work],
   ['without buttons on quoting posts', { noOuterPosts: true }, (l) => [[], [l.entry]], NAMES.entry],
   [
