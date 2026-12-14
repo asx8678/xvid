@@ -1,0 +1,314 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+		000000000000000000000064 /* Shared/Job.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift; path = Shared/Job.swift; sourceTree = "<group>";
+		};
+		000000000000000000000065 /* Shared/Ticket.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift; path = Shared/Ticket.swift; sourceTree = "<group>";
+		};
+		000000000000000000000066 /* App/Application.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift; path = App/Application.swift; sourceTree = "<group>";
+		};
+		000000000000000000000067 /* App/Downloads.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift; path = App/Downloads.swift; sourceTree = "<group>";
+		};
+		000000000000000000000068 /* App/Info.plist */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.xml; path = App/Info.plist; sourceTree = "<group>";
+		};
+		000000000000000000000069 /* App/App.entitlements */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.entitlements; path = App/App.entitlements; sourceTree = "<group>";
+		};
+		00000000000000000000006A /* Extension/Observation.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift; path = Extension/Observation.swift; sourceTree = "<group>";
+		};
+		00000000000000000000006B /* Extension/SafariWebExtensionHandler.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift; path = Extension/SafariWebExtensionHandler.swift; sourceTree = "<group>";
+		};
+		00000000000000000000006C /* Extension/Info.plist */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.xml; path = Extension/Info.plist; sourceTree = "<group>";
+		};
+		00000000000000000000006D /* Extension/Extension.entitlements */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.entitlements; path = Extension/Extension.entitlements; sourceTree = "<group>";
+		};
+		00000000000000000000006E /* Web/manifest.json */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.json; path = Web/manifest.json; sourceTree = "<group>";
+		};
+		00000000000000000000006F /* Web/content.js */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.javascript; path = Web/content.js; sourceTree = "<group>";
+		};
+		000000000000000000000070 /* Web/content.css */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.css; path = Web/content.css; sourceTree = "<group>";
+		};
+		000000000000000000000071 /* Web/background.js */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.javascript; path = Web/background.js; sourceTree = "<group>";
+		};
+		000000000000000000000072 /* Web/icons */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = folder; path = Web/icons; sourceTree = "<group>";
+		};
+		00000000000000000000000A /* xHelper.app */ = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.application; path = xHelper.app; sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		0000000000000000000000C8 /* Shared/Job.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = 000000000000000000000064;
+		};
+		0000000000000000000000C9 /* Shared/Ticket.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = 000000000000000000000065;
+		};
+		0000000000000000000000CA /* App/Application.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = 000000000000000000000066;
+		};
+		0000000000000000000000CB /* App/Downloads.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = 000000000000000000000067;
+		};
+		00000000000000000000001E /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (0000000000000000000000C8, 0000000000000000000000C9, 0000000000000000000000CA, 0000000000000000000000CB, );
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		000000000000000000000020 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		000000000000000000000022 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		000000000000000000000014 /* xHelper */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 000000000000000000000033;
+			buildPhases = (00000000000000000000001E, 000000000000000000000020, 000000000000000000000022, 000000000000000000000024, );
+			buildRules = ();
+			dependencies = (000000000000000000000025, );
+			name = xHelper;
+			productName = xHelper;
+			productReference = 00000000000000000000000A;
+			productType = "com.apple.product-type.application";
+		};
+		00000000000000000000003E /* xHelper Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
+				INFOPLIST_FILE = App/Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = local.xHelper.Safari;
+				PRODUCT_NAME = xHelper;
+				PRODUCT_MODULE_NAME = xHelper;
+			};
+			name = Debug;
+		};
+		00000000000000000000003F /* xHelper Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
+				INFOPLIST_FILE = App/Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = local.xHelper.Safari;
+				PRODUCT_NAME = xHelper;
+				PRODUCT_MODULE_NAME = xHelper;
+			};
+			name = Release;
+		};
+		00000000000000000000000B /* xHelperExtension.appex */ = {
+			isa = PBXFileReference;
+			explicitFileType = "wrapper.app-extension"; path = xHelperExtension.appex; sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		0000000000000000000000E6 /* Shared/Job.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = 000000000000000000000064;
+		};
+		0000000000000000000000E7 /* Shared/Ticket.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = 000000000000000000000065;
+		};
+		0000000000000000000000E8 /* Extension/Observation.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = 00000000000000000000006A;
+		};
+		0000000000000000000000E9 /* Extension/SafariWebExtensionHandler.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = 00000000000000000000006B;
+		};
+		00000000000000000000001F /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (0000000000000000000000E6, 0000000000000000000000E7, 0000000000000000000000E8, 0000000000000000000000E9, );
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		000000000000000000000021 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		0000000000000000000000F0 /* Web/manifest.json */ = {
+			isa = PBXBuildFile;
+			fileRef = 00000000000000000000006E;
+		};
+		0000000000000000000000F1 /* Web/content.js */ = {
+			isa = PBXBuildFile;
+			fileRef = 00000000000000000000006F;
+		};
+		0000000000000000000000F2 /* Web/content.css */ = {
+			isa = PBXBuildFile;
+			fileRef = 000000000000000000000070;
+		};
+		0000000000000000000000F3 /* Web/background.js */ = {
+			isa = PBXBuildFile;
+			fileRef = 000000000000000000000071;
+		};
+		0000000000000000000000F4 /* Web/icons */ = {
+			isa = PBXBuildFile;
+			fileRef = 000000000000000000000072;
+		};
+		000000000000000000000023 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (0000000000000000000000F0, 0000000000000000000000F1, 0000000000000000000000F2, 0000000000000000000000F3, 0000000000000000000000F4, );
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		000000000000000000000015 /* xHelperExtension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 000000000000000000000034;
+			buildPhases = (00000000000000000000001F, 000000000000000000000021, 000000000000000000000023, );
+			buildRules = ();
+			dependencies = ();
+			name = xHelperExtension;
+			productName = xHelperExtension;
+			productReference = 00000000000000000000000B;
+			productType = "com.apple.product-type.app-extension";
+		};
+		000000000000000000000040 /* xHelperExtension Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Extension/Extension.entitlements;
+				INFOPLIST_FILE = Extension/Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = local.xHelper.Safari.Extension;
+				PRODUCT_NAME = xHelperExtension;
+				PRODUCT_MODULE_NAME = xHelperExtension;
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		000000000000000000000041 /* xHelperExtension Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Extension/Extension.entitlements;
+				INFOPLIST_FILE = Extension/Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = local.xHelper.Safari.Extension;
+				PRODUCT_NAME = xHelperExtension;
+				PRODUCT_MODULE_NAME = xHelperExtension;
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+		00000000000000000000000C /* Embed xHelperExtension */ = {
+			isa = PBXBuildFile;
+			fileRef = 00000000000000000000000B; settings = { ATTRIBUTES = (RemoveHeadersOnCopy, ); };
+		};
+		000000000000000000000024 /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 13;
+			files = (00000000000000000000000C, ); name = "Embed App Extensions"; runOnlyForDeploymentPostprocessing = 0;
+		};
+		000000000000000000000025 /* Extension dependency */ = {
+			isa = PBXTargetDependency;
+			target = 000000000000000000000015; targetProxy = 000000000000000000000026;
+		};
+		000000000000000000000026 /* Extension proxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 000000000000000000000001; proxyType = 1; remoteGlobalIDString = 000000000000000000000015; remoteInfo = xHelperExtension;
+		};
+		000000000000000000000002 /* Sources */ = {
+			isa = PBXGroup;
+			children = (000000000000000000000064, 000000000000000000000065, 000000000000000000000066, 000000000000000000000067, 000000000000000000000068, 000000000000000000000069, 00000000000000000000006A, 00000000000000000000006B, 00000000000000000000006C, 00000000000000000000006D, 00000000000000000000006E, 00000000000000000000006F, 000000000000000000000070, 000000000000000000000071, 000000000000000000000072, 000000000000000000000003, ); sourceTree = "<group>";
+		};
+		000000000000000000000003 /* Products */ = {
+			isa = PBXGroup;
+			children = (00000000000000000000000A, 00000000000000000000000B, ); name = Products; sourceTree = "<group>";
+		};
+		00000000000000000000003C /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				SWIFT_VERSION = 5.0;
+				OTHER_SWIFT_FLAGS = "$(inherited) -enable-bare-slash-regex";
+				CODE_SIGN_STYLE = Manual;
+				CODE_SIGN_IDENTITY = "-";
+				GENERATE_INFOPLIST_FILE = NO;
+				ENABLE_APP_SANDBOX = YES;
+				CLANG_ENABLE_MODULES = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		00000000000000000000003D /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				SWIFT_VERSION = 5.0;
+				OTHER_SWIFT_FLAGS = "$(inherited) -enable-bare-slash-regex";
+				CODE_SIGN_STYLE = Manual;
+				CODE_SIGN_IDENTITY = "-";
+				GENERATE_INFOPLIST_FILE = NO;
+				ENABLE_APP_SANDBOX = YES;
+				CLANG_ENABLE_MODULES = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+			};
+			name = Release;
+		};
+		000000000000000000000032 /* Configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (00000000000000000000003C, 00000000000000000000003D, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;
+		};
+		000000000000000000000033 /* Configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (00000000000000000000003E, 00000000000000000000003F, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;
+		};
+		000000000000000000000034 /* Configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (000000000000000000000040, 000000000000000000000041, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;
+		};
+		000000000000000000000001 /* Project */ = {
+			isa = PBXProject;
+			buildConfigurationList = 000000000000000000000032;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base, );
+			mainGroup = 000000000000000000000002; productRefGroup = 000000000000000000000003;
+			projectDirPath = ""; projectRoot = ""; targets = (000000000000000000000014, 000000000000000000000015, );
+		};
+	};
+	rootObject = 000000000000000000000001;
+}
