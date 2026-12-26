@@ -5,6 +5,14 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
 const MATCHERS: Record<string, (el: FakeElement) => boolean> = {
+  '[hidden]': (el) => 'hidden' in el.attrs,
+  '[inert]': (el) => 'inert' in el.attrs,
+  '[aria-hidden="true"]': (el) => el.attrs['aria-hidden'] === 'true',
+  '[role="link"]': (el) => el.attrs.role === 'link',
+  '[data-testid="tweetText"]': (el) => el.attrs['data-testid'] === 'tweetText',
+  '[data-testid="card.wrapper"]': (el) => el.attrs['data-testid'] === 'card.wrapper',
+  '[contenteditable="true"]': (el) => el.attrs.contenteditable === 'true',
+  '[data-testid="tweetTextarea_0"]': (el) => el.attrs['data-testid'] === 'tweetTextarea_0',
   '.xvd': (el) => el.classList.contains('xvd'),
   '[data-testid="tweet"]': (el) => el.attrs['data-testid'] === 'tweet',
   article: (el) => el.tagName === 'ARTICLE',
@@ -22,15 +30,7 @@ const MATCHERS: Record<string, (el: FakeElement) => boolean> = {
   'a[href]': (el) => el.tagName === 'A' && 'href' in el.attrs,
   'a[href*="/status/"]': (el) => el.tagName === 'A' && el.href.includes('/status/'),
   'a[href*="/statuses/"]': (el) => el.tagName === 'A' && el.href.includes('/statuses/'),
-  'a[href*="/status/"]:has(time)': (el) =>
-    el.tagName === 'A' && el.href.includes('/status/') && Boolean(el.querySelector('time')),
-  'a[href*="/statuses/"]:has(time)': (el) =>
-    el.tagName === 'A' && el.href.includes('/statuses/') && Boolean(el.querySelector('time')),
   'a[href*="in_reply_to="]': (el) => el.tagName === 'A' && el.href.includes('in_reply_to='),
-  'a[href*="/status/"][href$="/analytics"]': (el) =>
-    el.tagName === 'A' && el.href.includes('/status/') && el.href.endsWith('/analytics'),
-  'a[href*="/statuses/"][href$="/analytics"]': (el) =>
-    el.tagName === 'A' && el.href.includes('/statuses/') && el.href.endsWith('/analytics'),
   button: (el) => el.tagName === 'BUTTON',
   time: (el) => el.tagName === 'TIME',
   video: (el) => el.tagName === 'VIDEO',
@@ -166,6 +166,7 @@ export function loadContentScript(
     querySelectorAll: (selector: string) => options.root?.querySelectorAll(selector) ?? [],
   };
   const context = vm.createContext({
+    URL,
     document,
     Element: FakeElement,
     location,
@@ -214,6 +215,8 @@ export function loadContentScript(
     videoQueries: () => videoQueries,
     lastPost: (): FakeElement | null => vm.runInContext('lastPost', context),
     isOurs: (el: FakeElement) => buttons.has(el),
+    stateId: (btn: FakeElement) =>
+      (vm.runInContext('stateIds', context) as WeakMap<FakeElement, string | null>).get(btn),
     hasPostButton: (post: FakeElement) => postButtons.has(post),
   };
 }

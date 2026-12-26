@@ -11,12 +11,12 @@ public embed API and saves the highest-bitrate MP4 for each video, using
 resolution to break ties. A post with no video of its own can save its quoted
 post's video.
 
-The runtime is 542 lines, with no dependencies and no build step:
+The Chrome runtime has 608 lines, no dependencies and no build step.
 
 | File            | Lines | Job                                 |
 | --------------- | ----: | ----------------------------------- |
-| `content.js`    |   280 | adds the button, sends the post ID  |
-| `background.js` |   185 | finds the best MP4 and downloads it |
+| `content.js`    |   338 | adds the button, sends the post ID  |
+| `background.js` |   193 | finds the best MP4 and downloads it |
 | `content.css`   |    50 | button style                        |
 | `manifest.json` |    27 | permissions and wiring              |
 
@@ -28,7 +28,8 @@ The runtime is 542 lines, with no dependencies and no build step:
   affected container and any posts quoting it. If a video mounts after entry,
   `loadstart` can add a missing button in the active post. Metadata and play
   events recheck the bar without rediscovering the video, so a redraw can
-  still move the same button.
+  still move the same button. If the action row appears after the video,
+  pointing at or focusing the row restores the button without leaving the post.
 - The service worker sleeps until you click the button.
 - It runs only on `x.com` (`x.com`, `mobile.x.com` and `pro.x.com`). Apart from
   that it asks only for `downloads` and access to `cdn.syndication.twimg.com`,
@@ -51,6 +52,8 @@ extension's card in `chrome://extensions`, then reload x.com tabs.
 
 - Point at a video post and click the download icon at the end of its
   reply/repost/like row. Alt/Option-click to choose where to save.
+- If the button cannot identify a sidebar post, open that post and try again.
+  A sidebar video never inherits the lightbox's post ID.
 - Green means Chrome accepted all available MP4 downloads. Amber means only
   some started. Red means an error. Hover over the button for details.
   These colors report download starts, not completed files.
@@ -66,9 +69,11 @@ Use Node.js 24.15+ within 24.x. Run `npm ci --ignore-scripts`, `npm run lint`,
 `npm run format:check` and `npm run prove`. Nothing in `proofs/` is loaded by
 the extension.
 
-- `placement.mts` and `button-state.mts` prove placement/work and per-button
-  request/timer laws. `tweet-id.mts` proves link priority, structural ownership
-  and pathname fallback, not whether the sole mounted tweet is the focal one.
+- `placement.mts` and `button-state.mts` check placement, work limits, and
+  overlapping requests for different posts using the same button.
+  `tweet-id.mts` covers link priority, text and card exclusions, and URL
+  fallback. A lone article outside dialogs can still use a matching post URL.
+  The model cannot determine whether X mounted the focal post.
 - `variants.mts`, `media-collection.mts` and `media-source.mts` cover MP4
   ranking, stable filtering and post/quote precedence. A post with video but
   no usable MP4 blocks fallback. `downloads.mts` counts started downloads of
@@ -76,8 +81,11 @@ the extension.
 - gdp-wired checks models, not JavaScript equivalence. The suites also run the
   shipped scripts in VMs against generated and enumerated fixtures. `integration.mts`
   connects the click handler and worker using mocked Chrome APIs. The button
-  checks the post ID again on reply, so a detached button or a changed or
-  missing ID clears the busy state without showing the previous post's result.
+  checks the post ID on reply and during activity while it has pending work or
+  feedback. Older replies cannot overwrite a newer post's result.
+- `npm run prove` also runs the [Safari port](safari/README.md)'s web tests,
+  including checks that both browsers use the same placement and media logic.
+  The native Safari checks require macOS.
 
 Open `proofs/selectors.html` directly in Chromium to check real DOM selectors
 without contacting X. This is separate from `npm run prove` and live-site tests.

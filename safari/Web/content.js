@@ -1,7 +1,7 @@
-/* global browser, document, location, Element, clearTimeout, setTimeout, crypto */
+/* global browser, document, location, Element, clearTimeout, setTimeout, crypto, URL */
 // Runs in the ISOLATED world (set in the manifest). Button styling is in content.css.
 // After one pass at document_idle, placement runs only on pointer/focus entry
-// or media events. Read the tweet ID only for a click and its reply.
+// or media events. Only clicks and buttons with active state need a post ID.
 
 // --- X.com DOM selectors (fragile — first place to check when things break) --
 // One post: legacy X uses data-testid="tweet", the newer frontend uses <article>.
@@ -9,15 +9,11 @@
 const SEL_TWEET = '[data-testid="tweet"], article';
 // Lightbox / immersive media dialog, where <video> sits outside any tweet node.
 const SEL_MODAL = '[aria-modal="true"], [role="dialog"]';
-// Any link to a post (photo/video links carry the post's ID too).
-const SEL_TWEET_LINK = 'a[href*="/status/"], a[href*="/statuses/"]';
-// The timestamp link: the post's own permalink, tried before any other link.
-const SEL_TIMED_LINK = 'a[href*="/status/"]:has(time), a[href*="/statuses/"]:has(time)';
-// Action-bar reply link on the newer X frontend carries the post's own ID.
-const SEL_REPLY_LINK = 'a[href*="in_reply_to="]';
-// Post's own views/analytics link (never a video attribution or quote link).
-const SEL_ANALYTICS_LINK =
-  'a[href*="/status/"][href$="/analytics"], a[href*="/statuses/"][href$="/analytics"]';
+const SEL_LINK = 'a[href*="/status/"], a[href*="/statuses/"], a[href*="in_reply_to="]';
+// Body text, link cards and inline quotes can reference a different post.
+const SEL_EMBED = '[data-testid="tweetText"], [data-testid="card.wrapper"], [role="link"]';
+const SEL_EDITOR = '[contenteditable="true"], [data-testid="tweetTextarea_0"]';
+const SEL_REPLY_CONTROL = '[data-testid="reply"], [role="group"]';
 // The reply/repost/like row is a role="group"; some other widgets are too.
 const SEL_GROUP = '[role="group"]';
 // Controls in that row: four or more tell it apart from other groups.
@@ -25,6 +21,8 @@ const SEL_ACTION = 'button, [role="button"], a[href]';
 // Known engagement buttons inside the reply/repost/like row.
 const SEL_ACTION_MARKER =
   '[data-testid="reply"], [data-testid="retweet"], [data-testid="unretweet"], [data-testid="like"], [data-testid="unlike"]';
+const SEL_BAR_CANDIDATE = `${SEL_GROUP}, ${SEL_ACTION_MARKER}`;
+const SEL_HIDDEN = '[hidden], [aria-hidden="true"], [inert]';
 // X plays both videos and GIFs in a <video>; videoPlayer/videoComponent cover
 // lazy-mounted players before <video> itself is inserted.
 const SEL_VIDEO = 'video, [data-testid="videoPlayer"], [data-testid="videoComponent"]';
@@ -34,12 +32,17 @@ const IDLE_TITLE = 'Download video (Alt/Option-click for Save As)';
 const IDLE_LABEL = 'Download video. Alt or Option-click opens Save As.';
 const RESULT_MS = 3000;
 // Capture the whole numeric-looking token, not a valid prefix of a malformed ID.
-const STATUS_ID = /\/status(?:es)?\/(\d[^/?#]*)/;
-const REPLY_ID = /[?&]in_reply_to=(\d[^&#]*)/;
+const STATUS_ID =
+  /^\/(?:\w+\/|i\/web\/)?status(?:es)?\/(\d[^/]*)(?:\/(analytics|(?:photo|video)\/\d+))?\/?$/;
+const REPLY_PATH = /^\/(?:compose(?:\/(?:post|tweet))?|intent\/tweet)\/?$/;
+const POST_HOST = /^(?:(?:www|mobile|pro)\.)?(?:x|twitter)\.com$/i;
 const TWEET_ID_RE = /^\d{5,25}$/; // Same string contract as the worker.
 const buttons = new WeakSet(); // our buttons (page elements can't forge membership)
 const postButtons = new WeakMap(); // last button injected for a post/modal
+const waitingForBar = new WeakSet(); // video found before the engagement row mounted
 const resetTimers = new WeakMap();
+const pendingIds = new WeakMap(); // in-flight post IDs for each button
+const stateIds = new WeakMap(); // post currently shown as busy or displaying feedback
 let lastPost = null;
 
 // Fixed literal, safe for innerHTML: x.com serves no trusted-types CSP
@@ -82,71 +85,92 @@ function getTweetId(post) {
   return TWEET_ID_RE.test(id) ? id : null;
 }
 
+function isComposer(post) {
+  for (const editor of post.querySelectorAll(SEL_EDITOR)) {
+    if (isOwned(editor, post, false)) return true;
+  }
+  return false;
+}
+
 function findTweetIdCandidate(post) {
   if (!post) return null;
   const isTweet = post.matches(SEL_TWEET);
-  const candidates = [
-    [SEL_TIMED_LINK, STATUS_ID],
-    [SEL_REPLY_LINK, REPLY_ID],
-    [SEL_ANALYTICS_LINK, STATUS_ID],
-    [SEL_TWEET_LINK, STATUS_ID],
-  ];
-  for (const [selector, pattern] of candidates) {
-    for (const link of post.querySelectorAll(selector)) {
-      if (!isOwned(link, post, isTweet)) continue;
-      const id = link.href.match(pattern)?.[1];
-      if (id) return id;
+  if (!isTweet && isComposer(post)) return null;
+  const modal = post.closest(SEL_MODAL);
+  let reply, analytics, status;
+  for (const link of post.querySelectorAll(SEL_LINK)) {
+    if (!isOwned(link, post, isTweet) || link.closest(SEL_MODAL) !== modal) continue;
+    const embed = link.parentElement?.closest(SEL_EMBED);
+    if (embed && embed !== post && post.contains(embed)) continue;
+    let url;
+    try {
+      url = new URL(link.href, 'https://x.com');
+    } catch {
+      continue;
+    }
+    if (url.protocol !== 'https:' || !POST_HOST.test(url.host)) continue;
+    const match = url.pathname.match(STATUS_ID);
+    if (match) {
+      if (link.querySelector('time')) return match[1];
+      if (match[2] === 'analytics') analytics ??= match[1];
+      status ??= match[1];
+    } else if (REPLY_PATH.test(url.pathname) && post.contains(link.closest(SEL_REPLY_CONTROL))) {
+      const id = url.searchParams.get('in_reply_to');
+      if (/^\d/.test(id)) reply ??= id;
     }
   }
-  // Only a lightbox modal or a standalone single-post page can safely fall back
-  // to the URL; a reply or nested quote must not download the page's focal post.
-  if (
-    !isTweet ||
-    (!post.parentElement?.closest(SEL_TWEET) && document.querySelectorAll(SEL_TWEET).length === 1)
-  ) {
-    return location.pathname.match(STATUS_ID)?.[1] ?? null;
-  }
-  return null;
+  if (reply || analytics || status) return reply ?? analytics ?? status;
+
+  // A sidebar tweet is never the lightbox, even if it's the only mounted tweet.
+  const path = location.pathname.match(STATUS_ID);
+  if (!path || path[2] === 'analytics') return null;
+  if (!isTweet) return path[2] && hasVideo(post, false) ? path[1] : null;
+  return !modal && document.querySelectorAll(SEL_TWEET + ', ' + SEL_MODAL).length === 1
+    ? path[1]
+    : null;
 }
 
 // The post's own reply/repost/like bar, never a nested quote's (or, for a
 // modal, never a nested tweet's).
 function findActionBar(post, isTweet) {
-  const groups = post.querySelectorAll(SEL_GROUP);
+  const candidates = post.querySelectorAll(SEL_BAR_CANDIDATE);
   let fallback = null;
-  for (let index = groups.length - 1; index >= 0; index--) {
-    const group = groups[index];
-    if (!isOwned(group, post, isTweet)) continue;
-    fallback ??= group;
-    if (group.children.length >= 4 && group.querySelectorAll(SEL_ACTION).length >= 4) {
-      return group;
+  let controls = null;
+  for (let index = candidates.length - 1; index >= 0; index--) {
+    const candidate = candidates[index];
+    if (!isOwned(candidate, post, isTweet) || candidate.closest(SEL_HIDDEN)) continue;
+    if (candidate.matches(SEL_GROUP)) {
+      // Player toolbars can mount before the real action row.
+      if (candidate.closest(SEL_VIDEO)) continue;
+      fallback ??= candidate;
+      if (
+        !controls &&
+        candidate.children.length >= 4 &&
+        candidate.querySelectorAll(SEL_ACTION).length >= 4
+      ) {
+        controls = candidate;
+      }
+      continue;
     }
-    for (const marker of group.querySelectorAll(SEL_ACTION_MARKER)) {
-      if (isOwned(marker, post, isTweet)) return group;
-    }
-  }
-  if (fallback) return fallback;
 
-  // Last resort if X drops role="group" on the engagement bar.
-  const markers = post.querySelectorAll(SEL_ACTION_MARKER);
-  for (let index = markers.length - 1; index >= 0; index--) {
-    const marker = markers[index];
-    if (!isOwned(marker, post, isTweet)) continue;
-    for (let el = marker.parentElement; el && el !== post; el = el.parentElement) {
+    // An engagement marker outranks unrelated groups, even on a roleless row.
+    const group = candidate.closest(SEL_GROUP);
+    if (group && group !== post && post.contains(group)) return group;
+    for (let el = candidate.parentElement; el && el !== post; el = el.parentElement) {
       let ownedActions = 0;
       for (const action of el.querySelectorAll(SEL_ACTION)) {
         if (isOwned(action, post, isTweet) && ++ownedActions === 3) return el;
       }
     }
-    break;
   }
-  return null;
+  return controls ?? fallback;
 }
 
 function addButton(post, knownVideo) {
   const isTweet = post.matches(SEL_TWEET);
   const prev = postButtons.get(post);
-  if (!knownVideo && !hasVideo(post, isTweet)) {
+  if ((!knownVideo && !hasVideo(post, isTweet)) || (!isTweet && isComposer(post))) {
+    waitingForBar.delete(post);
     if (prev) {
       clearTimeout(resetTimers.get(prev));
       if (prev.isConnected) prev.remove();
@@ -155,8 +179,13 @@ function addButton(post, knownVideo) {
     return;
   }
   const bar = findActionBar(post, isTweet);
-  if (!bar) return;
+  if (!bar) {
+    waitingForBar.add(post);
+    return;
+  }
+  waitingForBar.delete(post);
 
+  if (prev) refreshButton(prev, post);
   if (prev?.parentElement === bar) return;
   for (const child of bar.children) {
     if (buttons.has(child)) return;
@@ -202,15 +231,37 @@ function onActivity({ target, type }) {
     if (post) placeButtons(post, target.matches(SEL_VIDEO) ? target : null);
     return;
   }
-  // Ignore moves within one post unless its button was detached by a redraw.
-  if (post === lastPost && postButtons.get(post)?.isConnected !== false) return;
+  // Retry a missing row only when the pointer or focus reaches a candidate.
+  // A detached button still gets restored on any move after a redraw.
+  if (post === lastPost && postButtons.get(post)?.isConnected !== false) {
+    if (!waitingForBar.has(post)) return refreshButton(postButtons.get(post), post);
+    const candidate = target.closest(SEL_BAR_CANDIDATE);
+    if (
+      !candidate ||
+      candidate === post ||
+      !post.contains(candidate) ||
+      candidate.closest(SEL_VIDEO)
+    )
+      return;
+  }
   lastPost = post;
   placeButtons(post, null);
 }
 
-// busy → ok/part/err → idle. A reply for a recycled post goes straight to idle.
-function setState(btn, state, title) {
+// A virtualized post can switch A → B → A before either request finishes.
+function refreshButton(btn, post) {
+  const pending = pendingIds.get(btn);
+  if (!stateIds.has(btn) && !pending?.size) return;
+  const id = getTweetId(post);
+  if (stateIds.get(btn) === id) return;
+  if (pending?.has(id)) setState(btn, id, 'busy', 'Downloading…');
+  else if (stateIds.has(btn)) setState(btn);
+}
+
+function setState(btn, id, state = '', title = IDLE_TITLE) {
   clearTimeout(resetTimers.get(btn));
+  if (state) stateIds.set(btn, id);
+  else stateIds.delete(btn);
   btn.classList.remove('xvd--busy', 'xvd--ok', 'xvd--part', 'xvd--err');
   if (state) btn.classList.add(`xvd--${state}`);
   btn.title = title;
@@ -219,7 +270,7 @@ function setState(btn, state, title) {
   if (state && state !== 'busy') {
     resetTimers.set(
       btn,
-      setTimeout(() => setState(btn, '', IDLE_TITLE), RESULT_MS)
+      setTimeout(() => setState(btn), RESULT_MS)
     );
   }
 }
@@ -231,33 +282,40 @@ function onClick(event) {
 
   event.preventDefault();
   event.stopImmediatePropagation(); // keep X from opening the post
-  if (btn.classList.contains('xvd--busy')) return;
 
   // Read now, so reused post markup can never send a stale ID.
   const id = getTweetId(findContainer(btn));
   if (!id) {
-    setState(btn, 'err', 'Could not find the post link');
+    setState(btn, id, 'err', 'Could not find the post link');
     return;
   }
 
+  const pending = pendingIds.get(btn) ?? new Set();
+  if (pending.has(id) && stateIds.get(btn) === id) return;
+  setState(btn, id, 'busy', 'Downloading…');
+  if (pending.has(id)) return;
+  pending.add(id);
+  pendingIds.set(btn, pending);
   const saveAs = event.altKey;
-  setState(btn, 'busy', 'Downloading…');
   try {
     const job = crypto.randomUUID();
     followDownload({ action: 'download', id, saveAs, job }, (status) => {
-      if (btn.isConnected && getTweetId(findContainer(btn)) === id) {
-        setState(btn, 'busy', status);
+      if (stateIds.get(btn) === id && btn.isConnected && getTweetId(findContainer(btn)) === id) {
+        setState(btn, id, 'busy', status);
       }
     }).then(({ ok, saved, title }) => {
+      pending.delete(id);
+      if (stateIds.get(btn) !== id) return;
       // A recycled or detached button must be released without stale feedback.
       if (!btn.isConnected || getTweetId(findContainer(btn)) !== id) {
-        setState(btn, '', IDLE_TITLE);
+        setState(btn);
         return;
       }
-      setState(btn, ok ? 'ok' : saved > 0 ? 'part' : 'err', title);
+      setState(btn, id, ok ? 'ok' : saved > 0 ? 'part' : 'err', title);
     });
   } catch {
-    setState(btn, 'err', 'Extension was updated. Reload this page.');
+    pending.delete(id);
+    setState(btn, id, 'err', 'Extension was updated. Reload this page.');
   }
 }
 

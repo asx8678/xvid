@@ -258,7 +258,8 @@ function clickIds() {
   for (const value of ['00001', id, '9'.repeat(25)]) {
     const view = pageFor(value);
     assert.deepEqual(view.start().message, { action: 'download', id: value, saveAs: false });
-    view.link.attrs.href = `/compose?in_reply_to=${value}&x=1`;
+    view.link.attrs['data-testid'] = 'reply';
+    view.link.attrs.href = `/compose/post?in_reply_to=${value}&x=1`;
     assert.equal(view.page.getTweetId(view.post), value);
     view.link.remove();
     view.page.setPathname(`/post/status/${value}/video/1`);
@@ -318,8 +319,48 @@ async function recycling() {
   );
 }
 
+function overlappingRequests() {
+  for (const finishFirst of ['old', 'new', 'return']) {
+    const view = pageFor(id);
+    const btn = view.button();
+    view.page.fire('pointerover', btn); // focus below stays inside the same connected post
+    const a = view.start(true);
+    view.link.attrs.href = '/bob/status/67890';
+    // The recycled button is still connected. No intervening event before click.
+    const b = view.start();
+    assert.deepEqual(b.message, { action: 'download', id: '67890', saveAs: false });
+    view.page.click(btn);
+    assert.equal(view.pending.length, 0);
+    if (finishFirst === 'return') {
+      view.link.attrs.href = `/alice/status/${id}`;
+      view.page.click(btn);
+      assert.equal(view.pending.length, 0, 'returning to A must reuse its pending request');
+      b.deliver(undefined, true);
+      assert.equal(btn.className, 'xvd xvd--busy');
+      a.deliver({ ok: true, started: 1 });
+      assert.equal(btn.title, 'Save As opened');
+    } else {
+      if (finishFirst === 'old') {
+        a.deliver({ ok: true, started: 1 });
+        assert.equal(btn.className, 'xvd xvd--busy');
+      }
+      b.deliver({ ok: false, started: 1, err: 'Video 2 failed' });
+      if (finishFirst === 'new') a.deliver(undefined, true);
+      assert.equal(btn.className, 'xvd xvd--part');
+      assert.equal(btn.title, 'Video 2 failed');
+    }
+    // Feedback belongs to one post even before the reset timer fires.
+    view.link.attrs.href = '/other/status/34567';
+    view.page.fire('focusin', btn);
+    assert.equal(btn.className, 'xvd');
+    assert.equal(btn.attrs['aria-label'], view.page.idleLabel);
+  }
+  console.log('ok   A → B → A preserves single-flight per ID and ignores out-of-order callbacks');
+}
+
 await admission();
 clickIds();
+overlappingRequests();
 await serialization();
 await filenames();
 await roundTrips();

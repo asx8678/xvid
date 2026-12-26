@@ -62,26 +62,34 @@ async function fetchTweetMetadata(tweetId) {
       { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), cache: 'no-store' }
     );
   } catch (err) {
-    // Everything fetch rejects with here is network-level (timeout, offline,
-    // DNS) — none of the raw messages ("Failed to fetch") belong in the UI.
-    throw err?.name === 'TimeoutError' || err?.name === 'AbortError'
-      ? new Error('Timed out while contacting X/Twitter. Try again.')
-      : new Error('Could not reach X/Twitter. Check your connection.');
+    throw lookupTransportError(err);
   }
 
   if (!response.ok) {
-    await response.body?.cancel();
+    try {
+      await response.body?.cancel();
+    } catch {
+      // The HTTP status still explains the failure if the stream already errored.
+    }
     throw new Error(LOOKUP_ERRORS[response.status] || `Post lookup failed (${response.status}).`);
   }
 
   let data;
   try {
     data = await response.json();
-  } catch {
-    throw new Error('X/Twitter returned invalid JSON for that post.');
+  } catch (err) {
+    if (err?.name !== 'SyntaxError') throw lookupTransportError(err);
+    throw new Error('X/Twitter returned invalid JSON for that post.', { cause: err });
   }
 
   return selectMediaSource(data, tweetId);
+}
+
+// A timeout or disconnect can occur before headers arrive or while reading JSON.
+function lookupTransportError(err) {
+  return err?.name === 'TimeoutError' || err?.name === 'AbortError'
+    ? new Error('Timed out while contacting X/Twitter. Try again.', { cause: err })
+    : new Error('Could not reach X/Twitter. Check your connection.', { cause: err });
 }
 
 // Keep media and filename fields together. Only the post or its embedded
@@ -127,9 +135,9 @@ function collectMediaItems(node) {
   }
   if (items !== null) return items;
 
-  const variants = video?.variants;
-  if (!Array.isArray(variants) || !variants.length) return null;
-  const best = bestMp4Variant(variants, true);
+  // A legacy video with missing or empty variants still blocks quote fallback.
+  if (video == null) return null;
+  const best = bestMp4Variant(video.variants, true);
   return best ? [best] : [];
 }
 

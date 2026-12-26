@@ -5,8 +5,8 @@
 // quote) and two unrelated posts. The page sends pointer, focus and play
 // events; X also mounts videos, renders a post's button group and redraws it.
 // That group is the real reply/repost/like row or, where findActionBar finds
-// none, its fallback group. prev, entries and plays only count what the user
-// did, so the work law can compare content.js's checks against it.
+// none, its fallback group. For pointer/focus events, real means targeting
+// the bar when present, otherwise the event lands on text or video.
 import { bool, max, nat, no, oneOf, proveSteps, rule, when } from 'gdp-wired';
 import { FakeElement, loadContentScript } from './fake-dom.mts';
 import { measurePlacement } from './placement-work.mts';
@@ -34,6 +34,7 @@ type Variant = {
   noDedupe?: boolean; // onActivity without its `post === lastPost` check
   rescanKnownVideo?: boolean; // a video event also queries for video eligibility
   skipLate?: boolean; // a late video waits for metadata even in the active post
+  skipLateBar?: boolean; // an already active post ignores its newly mounted row
   playMovesLast?: boolean; // a media event updates lastPost too
   noOuterPosts?: boolean; // only the post itself gets a button, not the post quoting it
   noReconnectCheck?: boolean; // ignore detached buttons when staying in the same post
@@ -57,12 +58,15 @@ function placement(name: string, v: Variant = {}) {
         qR: 0,
         oHad: bool.from(false),
         qHad: bool.from(false),
+        oWaiting: bool.from(false),
+        qWaiting: bool.from(false),
         scans: 0,
         videoQueries: 0,
         prev: 0,
         entries: 0,
         plays: 0,
         lost: 0,
+        arrivals: 0,
       })
       // Media events come from a mounted video.
       .assume(({ ev, t, oVid, qVid }) =>
@@ -73,50 +77,86 @@ function placement(name: string, v: Variant = {}) {
             .implies(t.eq(1).implies(oVid).and(t.eq(2).implies(qVid)))
         )
       )
-      .flags(({ ev, t, last, oVid, qVid, oBar, qBar, oF, oR, qF, qR, oHad, qHad }) => {
-        const isNP = ev.is('pointer').or(ev.is('focus'));
-        const isPlay = ev.is('play').or(ev.is('meta'), ev.is('loadstart'));
-        // Q is inside O. The unrelated posts have no action bars in this model.
-        const activeMissing = last
-          .eq(1)
-          .and(t.eq(1).or(t.eq(2)), oF.plus(oR).eq(0))
-          .or(last.eq(2).and(t.eq(2), qF.plus(qR).eq(0)), last.eq(t).and(t.atLeast(3)));
-        const lateVideo = ev.is('loadstart').and(activeMissing);
-        const oDetached = oHad.and(oF.plus(oR).eq(0));
-        const qDetached = qHad.and(qF.plus(qR).eq(0));
-        const retry = v.noReconnectCheck
-          ? t.lt(0)
-          : t.eq(1).and(oDetached).or(t.eq(2).and(qDetached));
-        const moved = v.noDedupe ? isNP : isNP.and(t.eq(last).not().or(retry));
-        const scanning = moved
-          .or(ev.is('play'), ev.is('meta'), v.skipLate ? no : lateVideo)
-          .and(t.atLeast(1));
-        const scanO = scanning.and(v.noOuterPosts ? t.eq(1) : t.eq(1).or(t.eq(2)));
-        const scanQ = scanning.and(t.eq(2));
-        const clearO = scanO.and(oVid.not(), qVid.not());
-        const freeO = v.noDupCheck ? oBar.atLeast(0) : when(oBar.eq(REAL), oR, oF).eq(0);
-        const freeQ = v.noDupCheck ? qBar.atLeast(0) : when(qBar.eq(REAL), qR, qF).eq(0);
-        const addO = scanO.and(oVid.or(qVid), oBar.atLeast(FALLBACK), freeO);
-        const addQ = scanQ.and(qVid, qBar.atLeast(FALLBACK), freeQ);
-        return {
-          isNP,
-          isPlay,
-          lateVideo,
-          oDetached,
-          qDetached,
-          scanning,
-          scanO,
-          clearO,
-          addO,
-          addQ,
-          addOF: addO.and(oBar.eq(FALLBACK)),
-          addOR: addO.and(oBar.eq(REAL)),
-          addQF: addQ.and(qBar.eq(FALLBACK)),
-          addQR: addQ.and(qBar.eq(REAL)),
-          oLost: ev.is('rerenderO').and(oF.plus(oR).gt(0)),
-          qLost: ev.is('rerenderQ').and(qF.plus(qR).gt(0)),
-        };
-      })
+      .flags(
+        ({
+          ev,
+          t,
+          real,
+          last,
+          oVid,
+          qVid,
+          oBar,
+          qBar,
+          oF,
+          oR,
+          qF,
+          qR,
+          oHad,
+          qHad,
+          oWaiting,
+          qWaiting,
+        }) => {
+          const isNP = ev.is('pointer').or(ev.is('focus'));
+          const isPlay = ev.is('play').or(ev.is('meta'), ev.is('loadstart'));
+          // Q is inside O. The unrelated posts have no action bars in this model.
+          const activeMissing = last
+            .eq(1)
+            .and(t.eq(1).or(t.eq(2)), oF.plus(oR).eq(0))
+            .or(last.eq(2).and(t.eq(2), qF.plus(qR).eq(0)), last.eq(t).and(t.atLeast(3)));
+          const lateVideo = ev.is('loadstart').and(activeMissing);
+          const lateBar = isNP.and(
+            t.eq(last),
+            real,
+            t
+              .eq(1)
+              .and(oWaiting, oBar.gt(NO_BAR))
+              .or(t.eq(2).and(qWaiting, qBar.gt(NO_BAR)))
+          );
+          const oDetached = oHad.and(oF.plus(oR).eq(0));
+          const qDetached = qHad.and(qF.plus(qR).eq(0));
+          const retry = v.noReconnectCheck
+            ? t.lt(0)
+            : t.eq(1).and(oDetached).or(t.eq(2).and(qDetached));
+          const moved = v.noDedupe
+            ? isNP
+            : isNP.and(
+                t
+                  .eq(last)
+                  .not()
+                  .or(retry, v.skipLateBar ? no : lateBar)
+              );
+          const scanning = moved
+            .or(ev.is('play'), ev.is('meta'), v.skipLate ? no : lateVideo)
+            .and(t.atLeast(1));
+          const scanO = scanning.and(v.noOuterPosts ? t.eq(1) : t.eq(1).or(t.eq(2)));
+          const scanQ = scanning.and(t.eq(2));
+          const clearO = scanO.and(oVid.not(), qVid.not());
+          const freeO = v.noDupCheck ? oBar.atLeast(0) : when(oBar.eq(REAL), oR, oF).eq(0);
+          const freeQ = v.noDupCheck ? qBar.atLeast(0) : when(qBar.eq(REAL), qR, qF).eq(0);
+          const addO = scanO.and(oVid.or(qVid), oBar.atLeast(FALLBACK), freeO);
+          const addQ = scanQ.and(qVid, qBar.atLeast(FALLBACK), freeQ);
+          return {
+            isNP,
+            isPlay,
+            lateVideo,
+            lateBar,
+            oDetached,
+            qDetached,
+            scanning,
+            scanO,
+            scanQ,
+            clearO,
+            addO,
+            addQ,
+            addOF: addO.and(oBar.eq(FALLBACK)),
+            addOR: addO.and(oBar.eq(REAL)),
+            addQF: addQ.and(qBar.eq(FALLBACK)),
+            addQR: addQ.and(qBar.eq(REAL)),
+            oLost: ev.is('rerenderO').and(oF.plus(oR).gt(0)),
+            qLost: ev.is('rerenderQ').and(qF.plus(qR).gt(0)),
+          };
+        }
+      )
       .step((s) => {
         const { ev, t, real, isNP, isPlay, scanning } = s;
         const bar = (b: typeof s.oBar, event: string) =>
@@ -152,6 +192,8 @@ function placement(name: string, v: Variant = {}) {
           qR: realCount(s.qR, s.addQR, ev.is('rerenderQ')),
           oHad: when(v.noRecycleClear ? no : s.clearO, no, s.oHad.or(s.addO)),
           qHad: s.qHad.or(s.addQ),
+          oWaiting: when(s.scanO, s.oBar.eq(NO_BAR).and(s.oVid.or(s.qVid)), s.oWaiting),
+          qWaiting: when(s.scanQ, s.qBar.eq(NO_BAR).and(s.qVid), s.qWaiting),
           scans: s.scans.plus(when(scanning, 1, 0)),
           videoQueries: s.videoQueries.plus(
             when(checkVideo, v.noOuterPosts ? 1 : when(t.eq(2), 2, 1), 0)
@@ -160,6 +202,16 @@ function placement(name: string, v: Variant = {}) {
           entries: s.entries.plus(when(isNP.and(t.eq(s.prev).not(), t.atLeast(1)), 1, 0)),
           plays: s.plays.plus(when(isPlay.and(t.atLeast(1)), 1, 0)),
           lost: s.lost.plus(when(s.oLost.or(s.qLost), 1, 0)),
+          arrivals: s.arrivals.plus(
+            when(
+              ev
+                .is('barO')
+                .and(s.oBar.eq(NO_BAR), s.oWaiting)
+                .or(ev.is('barQ').and(s.qBar.eq(NO_BAR), s.qWaiting)),
+              1,
+              0
+            )
+          ),
         };
       })
   );
@@ -167,13 +219,14 @@ function placement(name: string, v: Variant = {}) {
 
 const NAMES = {
   onePerPost: 'a post shows at most one download button',
-  work: 'checks never exceed posts entered plus media events plus dropped buttons',
+  work: 'checks never exceed entries, media events, dropped buttons and late bar arrivals',
   entry:
     'entering a post or playing/loading its video leaves a button on it and on the post quoting it',
   restore: 'a pointer or focus event restores a button dropped by a bar redraw',
   recycle: 'scanning a recycled post without videos removes any stale button and clears retries',
   knownVideo: 'a video event does not query to rediscover video eligibility',
   late: 'a video starting to load restores a missing button in the active post',
+  lateBar: 'entering a late action bar places the missing button without leaving the post',
   gap: 'any pointer or focus move in a video post leaves it a button',
 };
 
@@ -213,14 +266,32 @@ function lawsOf(r: ReturnType<typeof placement>) {
         oHad.implies(oBar.atLeast(FALLBACK)).and(qHad.implies(qVid.and(qBar.atLeast(FALLBACK))))
     ),
     workBound: r.law(
-      'scans plus pending retries never exceed entries, media events, and lost buttons',
-      ({ scans, entries, plays, lost, oHad, qHad, oF, oR, qF, qR }) => {
+      'each dropped button or late bar allows at most one extra scan',
+      ({
+        scans,
+        entries,
+        plays,
+        lost,
+        arrivals,
+        oHad,
+        qHad,
+        oF,
+        oR,
+        qF,
+        qR,
+        oWaiting,
+        qWaiting,
+        oBar,
+        qBar,
+      }) => {
         const oDet = oHad.and(oF.plus(oR).eq(0));
         const qDet = qHad.and(qF.plus(qR).eq(0));
         return scans
           .plus(when(oDet, 1, 0))
           .plus(when(qDet, 1, 0))
-          .atMost(entries.plus(plays).plus(lost));
+          .plus(when(oWaiting.and(oBar.gt(NO_BAR)), 1, 0))
+          .plus(when(qWaiting.and(qBar.gt(NO_BAR)), 1, 0))
+          .atMost(entries.plus(plays).plus(lost).plus(arrivals));
       }
     ),
     lastIsPrev: r.law('lastPost is the post of the last pointer or focus event', ({ last, prev }) =>
@@ -230,8 +301,8 @@ function lawsOf(r: ReturnType<typeof placement>) {
     onePerPost: r.law(NAMES.onePerPost, ({ oF, oR, qF, qR }) =>
       oF.plus(oR).atMost(1).and(qF.plus(qR).atMost(1))
     ),
-    work: r.law(NAMES.work, ({ scans, entries, plays, lost }) =>
-      scans.atMost(entries.plus(plays).plus(lost))
+    work: r.law(NAMES.work, ({ scans, entries, plays, lost, arrivals }) =>
+      scans.atMost(entries.plus(plays).plus(lost).plus(arrivals))
     ),
     entry: r.stepLaw(
       NAMES.entry,
@@ -266,6 +337,15 @@ function lawsOf(r: ReturnType<typeof placement>) {
           .implies(showsO(a))
           .and(last.eq(2).implies(showsQ(a))),
       ({ lateVideo }) => lateVideo
+    ),
+    lateBar: r.stepLaw(
+      NAMES.lateBar,
+      ({ t }, a) =>
+        t
+          .eq(1)
+          .implies(showsO(a))
+          .and(t.eq(2).implies(showsQ(a))),
+      ({ lateBar }) => lateBar
     ),
     // A silent DOM change without a media event is not observable from an
     // unrelated pointer move unless we scan on every move. Keep this refuted.
@@ -441,9 +521,9 @@ const laws = [
   L.work,
 ];
 
-const steps = [L.entry, L.restore, L.recycle, L.knownVideo, L.late];
+const steps = [L.entry, L.restore, L.recycle, L.knownVideo, L.late, L.lateBar];
 proven(
-  `proven: ${NAMES.onePerPost}; ${NAMES.work}; ${NAMES.entry}; ${NAMES.restore}; ${NAMES.recycle}; ${NAMES.knownVideo}; ${NAMES.late}`,
+  `proven: ${NAMES.onePerPost}; ${NAMES.work}; ${NAMES.entry}; ${NAMES.restore}; ${NAMES.recycle}; ${NAMES.knownVideo}; ${NAMES.late}; ${NAMES.lateBar}`,
   proveSteps(shipped, laws, steps, { search: false })
 );
 const cross = shipped.crossCheck(laws, steps);
@@ -714,6 +794,40 @@ function runDomRegressions() {
       `btns=${oursIn(bar, s)}, sameLast=${s.lastPost() === p1}`
     );
   }
+  // 8. Player controls and unrelated groups cannot outrank an engagement row.
+  {
+    const root = new FakeElement('body');
+    const post = root.appendChild(new FakeElement('article'));
+    post.appendChild(new FakeElement('video'));
+    const row = post.appendChild(new FakeElement('div'));
+    for (const id of ['reply', 'retweet', 'like']) {
+      row.appendChild(new FakeElement('button', { 'data-testid': id }));
+    }
+    post.appendChild(makeGroup(4));
+    const hidden = post.appendChild(new FakeElement('div', { hidden: '' }));
+    hidden.appendChild(makeGroup(2, true));
+    const s = loadContentScript({ root });
+    report(
+      'regression: visible roleless engagement row wins over unrelated and hidden groups',
+      oursIn(row, s) === 1 && oursIn(post, s) === 1
+    );
+  }
+  // 9. A late bar is actionable before play or metadata, including by keyboard.
+  for (const type of ['pointerover', 'focusin']) {
+    const root = new FakeElement('body');
+    const post = root.appendChild(new FakeElement('article'));
+    const video = post.appendChild(new FakeElement('video'));
+    const s = loadContentScript({ root });
+    s.fire('pointerover', video);
+    const row = post.appendChild(new FakeElement('div'));
+    const like = row.appendChild(new FakeElement('button', { 'data-testid': 'like' }));
+    row.appendChild(new FakeElement('button'));
+    row.appendChild(new FakeElement('button'));
+    report(
+      `regression: ${type} on late roleless action restores once`,
+      s.fire(type, like) === 1 && oursIn(row, s) === 1 && s.fire(type, like) === 0
+    );
+  }
 }
 
 runDomRegressions();
@@ -724,11 +838,12 @@ for (const [fixture, limit] of Object.entries({
   moves: 0,
   alreadyPlaced: 0,
   lateMount: 3,
+  lateBar: 3,
   playback: 8,
   redraw: 2,
   quoteStartup: 5,
   quotePlay: 4,
-  modal: 7,
+  modal: 8,
 }) as [keyof typeof work, number][]) {
   report(
     `selector budget: ${fixture}`,
@@ -1009,6 +1124,7 @@ const broken: [string, Variant, (l: ReturnType<typeof lawsOf>) => [any[], any[]]
     NAMES.knownVideo,
   ],
   ['without late-video recovery', { skipLate: true }, (l) => [[], [l.late]], NAMES.late],
+  ['without late-bar recovery', { skipLateBar: true }, (l) => [[], [l.lateBar]], NAMES.lateBar],
   ['with play moving lastPost', { playMovesLast: true }, (l) => [[l.work], []], NAMES.work],
   ['without buttons on quoting posts', { noOuterPosts: true }, (l) => [[], [l.entry]], NAMES.entry],
   [

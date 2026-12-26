@@ -1,10 +1,10 @@
 # xHelper for Safari — local macOS build
 
-Independent port of xHelper 4.0.9. No account, App Store, login item, helper server or runtime dependencies. **The bundle was built and registered, but Safari has not been enabled or tested end-to-end.** See [verification](VERIFICATION.md).
+Independent port of xHelper 4.0.10. No account, App Store, login item, helper server or runtime dependencies. The [previous build verification](VERIFICATION.md) covers 4.0.9. **Rebuild the app for 4.0.10. Live Safari testing is pending.**
 
 ## Build and enable
 
-1. On this Mac the local build already exists. To rebuild with Apple's Command Line Tools (tested: Swift 6.4.2, macOS 27.2 SDK), run from this directory:
+1. To build with Apple's Command Line Tools (previously tested with Swift 6.4.2 and the macOS 27.2 SDK), run these commands from this directory.
 
    ```sh
    ./build-local.sh
