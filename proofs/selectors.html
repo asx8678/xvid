@@ -3,14 +3,23 @@
 <title>xHelper selector fixtures</title>
 <!-- Open this file directly in Chromium. No extension, external resources or live account. -->
 <article id="outer">
+  <div data-testid="tweetText">
+    <a href="https://x.com/intent/tweet?in_reply_to=99999">a link in post text</a>
+    <a href="https://x.com/another/status/99999/analytics">another post</a>
+  </div>
+  <div role="link">
+    <a href="https://x.com/card/status/99999"><time>quoted card</time></a>
+  </div>
+  <a href="https://example.org/author/status/99999"><time>different site</time></a>
+  <a href="https://x.com/search?q=/other/status/99999">search</a>
   <article>
-    <a href="/quote/status/11111"><time>nested</time></a>
+    <a href="https://x.com/quote/status/11111"><time>nested</time></a>
   </article>
-  <a href="/attribution/status/22222/video/1">other</a>
-  <a href="/own/statuses/33333/analytics">views</a>
-  <a href="/compose?x=1&amp;in_reply_to=44444">reply</a>
-  <a href="/own/status/bad"><time>bad parse</time></a>
-  <a href="/own/statuses/00055"
+  <a href="https://x.com/attribution/status/22222/video/1">other</a>
+  <a href="https://x.com/own/statuses/33333/analytics">views</a>
+  <a data-testid="reply" href="https://x.com/compose?x=1&amp;in_reply_to=44444">reply</a>
+  <a href="https://x.com/own/status/bad"><time>bad parse</time></a>
+  <a href="https://x.com/own/statuses/00055"
     ><span><time>timestamp</time></span></a
   >
   <div data-testid="videoPlayer"></div>
@@ -18,15 +27,24 @@
 </article>
 <div role="dialog" id="modal">
   <article>
-    <a href="/sidebar/status/11111"><time>sidebar</time></a>
+    <a href="https://x.com/sidebar/status/11111"><time>sidebar</time></a>
   </article>
   <div aria-modal="true">
-    <a href="/nested/status/22222"><time>nested</time></a>
+    <a href="https://x.com/nested/status/22222"><time>nested</time></a>
   </div>
-  <a href="/own/status/66666/photo/1">modal media</a>
+  <a href="https://x.com/own/status/66666/photo/1">modal media</a>
   <video></video>
   <div role="group"><button data-testid="reply">reply</button></div>
 </div>
+<div role="dialog" id="draft">
+  <div contenteditable="true">draft</div>
+  <video></video>
+  <div role="group"><button>post</button></div>
+</div>
+<article id="late">
+  <video></video>
+  <div role="group" hidden><button data-testid="like">hidden</button></div>
+</article>
 <output>Not run</output>
 <script src="../content.js"></script>
 <script>
@@ -46,7 +64,7 @@
     invalid.appendChild(document.createElement('time'));
     post.prepend(invalid);
     for (const bad of ['1234', '9'.repeat(26), '12345extra']) {
-      invalid.href = `/alice/status/${bad}`;
+      invalid.href = `https://x.com/alice/status/${bad}`;
       check(post, null);
     }
     invalid.remove();
@@ -60,6 +78,17 @@
         .remove();
     }
     check(post, null);
+    if (document.querySelector('#draft .xvd, #late .xvd'))
+      throw new Error('Unexpected button inside a composer or hidden group');
+    const late = document.querySelector('#late');
+    late.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
+    const row = document.createElement('div');
+    row.innerHTML =
+      '<button data-testid="reply">reply</button><button>share</button><button>like</button>';
+    late.appendChild(row);
+    row.firstChild.focus();
+    if (row.querySelectorAll('.xvd').length !== 1)
+      throw new Error('Late engagement row was not restored on focus');
     result.textContent = 'PASS: placement, ownership and link priority';
   } catch (error) {
     result.textContent = 'FAIL: ' + error;

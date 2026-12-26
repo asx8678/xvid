@@ -86,6 +86,7 @@ function fixture(native, fetch = response({ quoted_tweet: quote }), modal = fals
     return receive(message);
   };
   vm.runInNewContext(content, {
+    URL,
     document: {
       addEventListener: (type, fn) => events.set(type, fn),
       createElement: (tag) => new FakeElement(tag),
@@ -242,6 +243,25 @@ test('repeated slow worker disconnects retain one batch; rapid failures stop wit
   );
 });
 
+test('a reused button can start another post and ignores the previous native receipt', async () => {
+  const pending = Promise.withResolvers();
+  const f = fixture((_, n) => (n === 1 ? pending.promise : complete));
+  f.click();
+  await turn();
+  f.link.attrs.href = '/b/status/22222';
+  f.click();
+  f.click();
+  await turn();
+  assert.deepEqual(
+    f.messages.map((message) => message.id),
+    [id, '22222']
+  );
+  assert.equal(f.btn.title, 'Saved 2 videos');
+  pending.resolve(state(2, 0, 0, true, 'Save As cancelled.'));
+  await turn();
+  assert.equal(f.btn.title, 'Saved 2 videos');
+});
+
 test('own single video wins, lightbox automatic download and media source errors', async () => {
   const f = fixture(
     () => ({ total: 1, revision: 3, started: 1, saved: 1, done: true }),
@@ -256,6 +276,7 @@ test('own single video wins, lightbox automatic download and media source errors
   for (const [fetch, pattern] of [
     [response({ __typename: 'TweetTombstone' }), /restricted/],
     [response({ mediaDetails: [{ type: 'video' }], quoted_status: quote }), /no direct MP4/],
+    [response({ video: { variants: [] }, quoted_tweet: quote }), /no direct MP4/],
     [async () => ({ ok: false, status: 404 }), /not be found/],
     [
       async () => {

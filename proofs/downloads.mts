@@ -309,6 +309,11 @@ async function checkMetadata() {
     noMp4
   );
   await assert.rejects(lookup({ mediaDetails: [media([])], video: legacyQuote.video }), noMp4);
+  assert.equal((await lookup({ video: null, quoted_tweet: quote })).tweetId, quote.id_str);
+  for (const video of [{}, { variants: [] }, { variants: null }, { variants: {} }]) {
+    await assert.rejects(lookup({ video, quoted_tweet: quote }), noMp4);
+    await assert.rejects(lookup({ quoted_tweet: { video }, quoted_status: legacyQuote }), noMp4);
+  }
   await assert.rejects(
     lookup({ mediaDetails: [media([{ type: 'video/mp4', src: url('alias') }])] }),
     noMp4
@@ -320,10 +325,7 @@ async function checkMetadata() {
     /No downloadable video/
   );
   await assert.rejects(lookup(null), /No downloadable video/);
-  const invalidJson = loadBackground(async () => ({
-    ok: true,
-    json: () => Promise.reject(new SyntaxError()),
-  }));
+  const invalidJson = loadBackground(async () => new Response('{'));
   await assert.rejects(invalidJson.fetchTweetMetadata(id), /invalid JSON/);
   for (const [status, message] of [
     [401, /unavailable or restricted/],
@@ -350,10 +352,21 @@ async function checkMetadata() {
     ['AbortError', /Timed out/],
     ['TypeError', /Could not reach/],
   ] as const) {
+    const error = Object.assign(new Error('Connection interrupted'), { name });
     const worker = loadBackground(async () => {
-      throw Object.assign(new Error('Failed to fetch'), { name });
+      throw error;
     });
     await assert.rejects(worker.fetchTweetMetadata(id), message);
+    // Headers already arrived. Reading or cancelling the body can still fail.
+    const interrupted = (status: number) =>
+      loadBackground(
+        async () =>
+          new Response(new ReadableStream({ start: (controller) => controller.error(error) }), {
+            status,
+          })
+      );
+    await assert.rejects(interrupted(200).fetchTweetMetadata(id), message);
+    await assert.rejects(interrupted(429).fetchTweetMetadata(id), /Rate limited/);
   }
   report(
     'regression: metadata precedence, legacy variants, filenames, malformed and unavailable responses',

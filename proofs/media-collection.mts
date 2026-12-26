@@ -13,14 +13,22 @@ const video = (tag: number, type = 'video') => ({
 });
 const entries = oneOf('absent', 'photos', 'blocked', 'ready');
 const [EMPTY, MODERN, ALTERNATE, LEGACY, BLOCKED] = [0, 1, 2, 3, 4];
-function representation(bug?: 'skip photos' | 'retry blocked') {
+function representation(bug?: 'skip photos' | 'retry blocked' | 'skip empty video') {
   return fun('representation')
-    .inputs({ modern: entries, alternate: entries, legacy: oneOf('absent', 'blocked', 'ready') })
+    .inputs({
+      modern: entries,
+      alternate: entries,
+      legacy: oneOf('absent', 'empty', 'blocked', 'ready'),
+    })
     .returns(({ modern, alternate, legacy }) => {
       const useAlt =
         bug === 'skip photos' ? modern.is('absent').or(modern.is('photos')) : modern.is('absent');
       const chosen = when(useAlt, alternate, modern);
-      const fallback = when(legacy.is('absent'), EMPTY, when(legacy.is('ready'), LEGACY, BLOCKED));
+      const absent =
+        bug === 'skip empty video'
+          ? legacy.is('absent').or(legacy.is('empty'))
+          : legacy.is('absent');
+      const fallback = when(absent, EMPTY, when(legacy.is('ready'), LEGACY, BLOCKED));
       return {
         result: when(
           chosen.is('ready'),
@@ -48,15 +56,13 @@ function choiceLaws(f: ReturnType<typeof representation>) {
       (o) => o.result.eq(BLOCKED)
     ),
     fallback: f.law(
-      'photo-only modern array hides alternate; no recognized entries permits legacy video',
+      'only an absent legacy video allows quote fallback after non-video entries',
       (s) =>
         s.modern
           .is('photos')
           .or(s.modern.is('absent').and(s.alternate.is('absent').or(s.alternate.is('photos')))),
       (o, s) =>
-        o.result.eq(
-          when(s.legacy.is('ready'), LEGACY, when(s.legacy.is('blocked'), BLOCKED, EMPTY))
-        )
+        o.result.eq(when(s.legacy.is('ready'), LEGACY, when(s.legacy.is('absent'), EMPTY, BLOCKED)))
     ),
   };
 }
@@ -64,6 +70,7 @@ const choose = representation();
 decisions(...Object.values(choiceLaws(choose)));
 brokenDecision('skip photo-only modern array', choiceLaws(representation('skip photos')).alternate);
 brokenDecision('legacy after blocked video', choiceLaws(representation('retry blocked')).blocked);
+brokenDecision('skip empty legacy video', choiceLaws(representation('skip empty video')).fallback);
 const array = (kind: string, tag: number) => {
   if (kind === 'absent') return [];
   if (kind === 'photos') return [{ type: 'photo' }];
@@ -74,13 +81,11 @@ const comparison = choose.compare(({ modern, alternate, legacy }) => {
     mediaDetails: array(modern, MODERN),
     media_details: array(alternate, ALTERNATE),
     video: {
-      variants:
-        legacy === 'absent'
-          ? []
-          : legacy === 'blocked'
-            ? [null]
-            : [{ type: 'video/mp4', src: url(LEGACY) }],
-    },
+      absent: undefined,
+      empty: { variants: [] },
+      blocked: { variants: [null] },
+      ready: { variants: [{ type: 'video/mp4', src: url(LEGACY) }] },
+    }[legacy],
   });
   if (items === null) return { result: EMPTY };
   if (!items.length) return { result: BLOCKED };
@@ -88,8 +93,8 @@ const comparison = choose.compare(({ modern, alternate, legacy }) => {
   return { result: [MODERN, ALTERNATE, LEGACY].find((tag) => url(tag) === items[0].url) ?? -1 };
 });
 assert.ok(comparison.exhaustive && !comparison.failure, comparison.failure);
-assert.equal(comparison.checked, 48);
-console.log('ok   collectMediaItems matches all 48 representation combinations');
+assert.equal(comparison.checked, 64);
+console.log(`ok   collectMediaItems matches all ${comparison.checked} representation combinations`);
 
 // watch is an arbitrary zero-based input position. rank is that item's one-based
 // position in the output, or zero if not seen / filtered out. No bound on length.

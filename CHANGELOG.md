@@ -1,5 +1,21 @@
 # Changelog
 
+## 4.0.10
+
+- Ignore links in post text and embedded cards when choosing a post ID.
+  Check the site, URL path and reply control before using a reply parameter.
+- Keep sidebar videos and draft composers from downloading the underlying
+  post. A linkless dialog needs its own video and a media URL.
+- Keep an unavailable legacy video from falling through to a quoted video.
+- Let a reused button start a different post immediately. Repeat clicks on
+  the same pending post stay deduplicated, even after switching back.
+- Prefer the engagement row over unrelated groups and skip hidden controls.
+  Hovering or focusing a late row restores the button without polling.
+- Report interrupted response bodies as network errors or timeouts.
+  Preserve HTTP errors even if discarding the response body fails.
+- Apply the same fixes to Safari's web scripts and run their tests alongside
+  the updated GDP-wired proofs and regression checks.
+
 ## 4.0.9
 
 - **Suppress stale feedback.** When a worker reply arrives, the button returns

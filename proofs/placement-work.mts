@@ -12,7 +12,7 @@ export function measurePlacement() {
   class MeasuredElement extends FakeElement {
     override querySelectorAll(selector: string) {
       counts.queries++;
-      if (selector === '[role="group"]') counts.bars++;
+      if (selector.includes('[role="group"]')) counts.bars++;
       return super.querySelectorAll(selector);
     }
     override closest(selector: string) {
@@ -101,14 +101,29 @@ export function measurePlacement() {
 
   const lateMount = begin();
   const latePost = body.appendChild(el('article'));
-  const lateBar = addBar(latePost);
+  const lateVideoBar = addBar(latePost);
   s.fire('focusin', latePost);
   const lateVideo = latePost.appendChild(el('video'));
   assert.equal(s.fire('loadstart', video), 0); // unrelated post
   assert.equal(s.fire('loadstart', lateVideo), 1);
-  assert.equal(ours(lateBar).length, 1);
+  assert.equal(ours(lateVideoBar).length, 1);
   assert.equal(s.fire('loadstart', lateVideo), 0);
   assert.equal(s.lastPost(), latePost);
+
+  begin();
+  const waiting = body.appendChild(el('article'));
+  const [waitingVideo] = addMedia(waiting);
+  const playerControls = addBar(waitingVideo.parentElement!);
+  s.fire('pointerover', waitingVideo);
+  assert.equal(ours(playerControls).length, 0);
+  const lateBar = begin();
+  assert.equal(s.fire('pointerover', waitingVideo), 0);
+  assert.equal(s.fire('pointerover', playerControls.children[0]), 0);
+  const row = addBar(waiting);
+  assert.equal(s.fire('focusin', row.children[0]), 1);
+  assert.equal(ours(row).length, 1);
+  assert.equal(s.fire('pointerover', row.children[1]), 0);
+  assert.equal(lateBar.bars, 1);
 
   return {
     startup,
@@ -120,5 +135,6 @@ export function measurePlacement() {
     quotePlay,
     modal,
     lateMount,
+    lateBar,
   };
 }
